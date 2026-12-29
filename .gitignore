@@ -1,0 +1,13 @@
+Shrinkroll.xcodeproj/
+.build/
+.swiftpm/
+.DS_Store
+.previews/
+.agents/
+__pycache__/
+*.pyc
+*.xcresult
+*.ipa
+*.dSYM.zip
+*.mobileprovision
+*.p12
