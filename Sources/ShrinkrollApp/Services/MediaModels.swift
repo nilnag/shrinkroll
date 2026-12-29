@@ -32,6 +32,9 @@ public struct VideoAssetItem: Sendable, Equatable, Identifiable {
     public let isFavorite: Bool
     public let userAlbumIDs: [String]
     public var hasVerifiedTrackCounts: Bool
+    public let modificationDate: Date?
+    public let sourceRevisionFingerprint: String?
+    public let hdrTransferFunction: String?
 
     public init(
         id: String,
@@ -49,7 +52,10 @@ public struct VideoAssetItem: Sendable, Equatable, Identifiable {
         caption: String?,
         isFavorite: Bool,
         userAlbumIDs: [String],
-        hasVerifiedTrackCounts: Bool = false
+        hasVerifiedTrackCounts: Bool = false,
+        modificationDate: Date? = nil,
+        sourceRevisionFingerprint: String? = nil,
+        hdrTransferFunction: String? = nil
     ) {
         self.id = id
         self.creationDate = creationDate
@@ -67,6 +73,9 @@ public struct VideoAssetItem: Sendable, Equatable, Identifiable {
         self.isFavorite = isFavorite
         self.userAlbumIDs = userAlbumIDs
         self.hasVerifiedTrackCounts = hasVerifiedTrackCounts
+        self.modificationDate = modificationDate
+        self.sourceRevisionFingerprint = sourceRevisionFingerprint
+        self.hdrTransferFunction = hdrTransferFunction
     }
 
     public func makeSourceDescriptor() -> SourceMediaDescriptor? {
@@ -83,6 +92,9 @@ public struct VideoAssetItem: Sendable, Equatable, Identifiable {
         let sanitizedDate = creationDate.flatMap {
             $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil
         }
+        let sanitizedModDate = modificationDate.flatMap {
+            $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil
+        }
         let sanitizedLocation = location.flatMap { $0.isValid ? $0 : nil }
         let sanitizedCaption = caption.flatMap { $0.isEmpty ? nil : $0 }
 
@@ -95,7 +107,15 @@ public struct VideoAssetItem: Sendable, Equatable, Identifiable {
             audioTrackCount: max(0, audioTrackCount),
             creationDate: sanitizedDate,
             location: sanitizedLocation,
-            caption: sanitizedCaption
+            caption: sanitizedCaption,
+            modificationDate: sanitizedModDate,
+            pixelWidth: pixelWidth > 0 ? pixelWidth : nil,
+            pixelHeight: pixelHeight > 0 ? pixelHeight : nil,
+            sourceRevisionFingerprint: sourceRevisionFingerprint,
+            isFavorite: isFavorite,
+            userAlbumIDs: userAlbumIDs,
+            isHDR: isHDR,
+            hdrTransferFunction: hdrTransferFunction
         )
     }
 }
@@ -115,6 +135,8 @@ public struct PhotoAssetItem: Sendable, Equatable, Identifiable {
     public let isFavorite: Bool
     public let userAlbumIDs: [String]
     public let isRawPhoto: Bool
+    public let modificationDate: Date?
+    public let sourceRevisionFingerprint: String?
 
     public init(
         id: String,
@@ -130,7 +152,9 @@ public struct PhotoAssetItem: Sendable, Equatable, Identifiable {
         caption: String?,
         isFavorite: Bool,
         userAlbumIDs: [String],
-        isRawPhoto: Bool = false
+        isRawPhoto: Bool = false,
+        modificationDate: Date? = nil,
+        sourceRevisionFingerprint: String? = nil
     ) {
         self.id = id
         self.monthKey = monthKey
@@ -146,6 +170,8 @@ public struct PhotoAssetItem: Sendable, Equatable, Identifiable {
         self.isFavorite = isFavorite
         self.userAlbumIDs = userAlbumIDs
         self.isRawPhoto = isRawPhoto
+        self.modificationDate = modificationDate
+        self.sourceRevisionFingerprint = sourceRevisionFingerprint
     }
 
     public func makeSourceDescriptor() -> SourceMediaDescriptor? {
@@ -154,6 +180,9 @@ public struct PhotoAssetItem: Sendable, Equatable, Identifiable {
         }
 
         let sanitizedDate = creationDate.flatMap {
+            $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil
+        }
+        let sanitizedModDate = modificationDate.flatMap {
             $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil
         }
         let sanitizedLocation = location.flatMap { $0.isValid ? $0 : nil }
@@ -168,7 +197,15 @@ public struct PhotoAssetItem: Sendable, Equatable, Identifiable {
             audioTrackCount: 0,
             creationDate: sanitizedDate,
             location: sanitizedLocation,
-            caption: sanitizedCaption
+            caption: sanitizedCaption,
+            modificationDate: sanitizedModDate,
+            pixelWidth: pixelWidth > 0 ? pixelWidth : nil,
+            pixelHeight: pixelHeight > 0 ? pixelHeight : nil,
+            sourceRevisionFingerprint: sourceRevisionFingerprint,
+            isFavorite: isFavorite,
+            userAlbumIDs: userAlbumIDs,
+            isHDR: descriptor.isHDR,
+            hdrTransferFunction: nil
         )
     }
 }
@@ -192,17 +229,26 @@ public struct SavedAssetInspection: Sendable, Equatable {
     public let favoriteMatched: Bool
     public let albumsMatched: Bool
     public let colorPreserved: Bool?
+    public let modificationDate: Date?
+    public let sourceRevisionFingerprint: String?
+    public let hdrTransferFunction: String?
 
     public init(
         descriptor: SavedAssetDescriptor,
         favoriteMatched: Bool,
         albumsMatched: Bool,
-        colorPreserved: Bool?
+        colorPreserved: Bool?,
+        modificationDate: Date? = nil,
+        sourceRevisionFingerprint: String? = nil,
+        hdrTransferFunction: String? = nil
     ) {
         self.descriptor = descriptor
         self.favoriteMatched = favoriteMatched
         self.albumsMatched = albumsMatched
         self.colorPreserved = colorPreserved
+        self.modificationDate = modificationDate
+        self.sourceRevisionFingerprint = sourceRevisionFingerprint
+        self.hdrTransferFunction = hdrTransferFunction
     }
 }
 
@@ -252,6 +298,7 @@ public struct SaveToPhotosRequest: Sendable, Equatable {
 public enum ShrinkrollServiceError: Error, Sendable, Equatable, LocalizedError {
     case assetNotFound
     case assetNotFoundOrChanged
+    case userCancelled
     case inCloudRequiresDownload
     case downloadFailed(String)
     case saveFailed(String)
@@ -266,6 +313,8 @@ public enum ShrinkrollServiceError: Error, Sendable, Equatable, LocalizedError {
             return "The selected Photos item could not be found."
         case .assetNotFoundOrChanged:
             return "One or more Photos items changed or could no longer be found. No files were deleted."
+        case .userCancelled:
+            return "Operation was cancelled."
         case .inCloudRequiresDownload:
             return "This item is stored in iCloud and must be downloaded first."
         case .downloadFailed(let detail):

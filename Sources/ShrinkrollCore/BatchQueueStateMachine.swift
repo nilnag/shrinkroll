@@ -27,6 +27,11 @@ public struct CompressionJobSpec: Sendable, Equatable, Codable {
         {
             return false
         }
+        if let modificationDate = source.modificationDate,
+           !modificationDate.timeIntervalSinceReferenceDate.isFinite
+        {
+            return false
+        }
         if let trim = expectation.trimRange {
             guard trim.startSeconds.isFinite,
                   trim.endSeconds.isFinite,
@@ -81,12 +86,46 @@ public struct QueueItemRecord: Sendable, Equatable, Codable, Identifiable {
     public var job: CompressionJobSpec
     public var state: QueueItemState
     public var updatedAt: Date
+    public var activeAttemptID: UUID?
 
-    public init(id: String, job: CompressionJobSpec, state: QueueItemState, updatedAt: Date) {
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case job
+        case state
+        case updatedAt
+        case activeAttemptID
+    }
+
+    public init(
+        id: String,
+        job: CompressionJobSpec,
+        state: QueueItemState,
+        updatedAt: Date,
+        activeAttemptID: UUID? = nil
+    ) {
         self.id = id
         self.job = job
         self.state = state
         self.updatedAt = updatedAt
+        self.activeAttemptID = activeAttemptID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.job = try container.decode(CompressionJobSpec.self, forKey: .job)
+        self.state = try container.decode(QueueItemState.self, forKey: .state)
+        self.updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        self.activeAttemptID = try container.decodeIfPresent(UUID.self, forKey: .activeAttemptID)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(job, forKey: .job)
+        try container.encode(state, forKey: .state)
+        try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encodeIfPresent(activeAttemptID, forKey: .activeAttemptID)
     }
 }
 
@@ -235,6 +274,16 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         return .enqueued
     }
 
+    /// Pins or clears the active save attempt UUID on a queued record for attempt-matched crash recovery.
+    public mutating func setActiveAttemptID(_ attemptID: UUID?, for id: String, now: Date = Date()) throws {
+        guard var record = items[id] else {
+            throw QueueTransitionError.invalidTransition(from: .idle, action: "setActiveAttemptID(missing:\(id))")
+        }
+        record.activeAttemptID = attemptID
+        record.updatedAt = now
+        items[id] = record
+    }
+
     /// Transitions an item strictly along legal edges. Direct transitions to `readyForDeletePrompt` are always rejected.
     public mutating func transition(_ id: String, to nextState: QueueItemState, now: Date = Date()) throws {
         if case .readyForDeletePrompt = nextState {
@@ -247,6 +296,12 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
 
         let resolvedNextState = try validateTransition(for: id, from: record.state, to: nextState)
         record.state = resolvedNextState
+        switch resolvedNextState {
+        case .saveFailed, .interruptedForRestart, .queued:
+            record.activeAttemptID = nil
+        default:
+            break
+        }
         record.updatedAt = now
         items[id] = record
     }
@@ -314,6 +369,7 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         }
 
         record.state = .completed(savedBytes: receipt.savedBytes, keptBoth: false)
+        record.activeAttemptID = nil
         record.updatedAt = now
         items[id] = record
     }
@@ -326,6 +382,7 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         switch record.state {
         case .readyForDeletePrompt, .interruptedBetweenSaveAndDelete:
             record.state = .completed(savedBytes: 0, keptBoth: true)
+            record.activeAttemptID = nil
             record.updatedAt = now
             items[id] = record
         default:
@@ -349,6 +406,7 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         }
 
         record.state = .deleteDeclined(savedAssetID: savedAssetID)
+        record.activeAttemptID = nil
         record.updatedAt = now
         items[id] = record
     }
@@ -366,6 +424,7 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         }
 
         record.state = .completed(savedBytes: receipt?.savedBytes ?? 0, keptBoth: false)
+        record.activeAttemptID = nil
         record.updatedAt = now
         items[id] = record
     }
@@ -378,6 +437,7 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         switch record.state {
         case .queued, .encoding, .savingToPhotos:
             record.state = .saveFailed(reason: reason)
+            record.activeAttemptID = nil
             record.updatedAt = now
             items[id] = record
         default:
@@ -396,6 +456,7 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
 
         if requeue {
             record.state = .queued
+            record.activeAttemptID = nil
             record.updatedAt = now
             items[id] = record
         } else {
@@ -428,6 +489,7 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         }
 
         record.state = .queued
+        record.activeAttemptID = nil
         record.updatedAt = now
         items[id] = record
     }

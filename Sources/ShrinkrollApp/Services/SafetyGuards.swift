@@ -1,0 +1,308 @@
+import Foundation
+import ShrinkrollCore
+
+/// Canonical summary of a Photos asset resource used to build deterministic revision fingerprints.
+public struct AssetResourceSummary: Sendable, Equatable {
+    public let typeRawValue: Int
+    public let uniformTypeIdentifier: String
+    public let dataSize: Int64?
+
+    public init(typeRawValue: Int, uniformTypeIdentifier: String, dataSize: Int64?) {
+        self.typeRawValue = typeRawValue
+        self.uniformTypeIdentifier = uniformTypeIdentifier
+        self.dataSize = dataSize
+    }
+}
+
+public enum TriageCommitGuardError: Error, Sendable, Equatable {
+    case emptyGroupRemaining
+    case missingOrQueuedKeeper(duplicateID: String, keeperID: String)
+
+    public var userMessage: String {
+        switch self {
+        case .emptyGroupRemaining:
+            return "Cannot queue every photo in a similar group. Unqueue the keeper or one duplicate first."
+        case .missingOrQueuedKeeper:
+            return "A queued duplicate's keeper photo is missing or also queued for deletion. Review your queued photos before continuing."
+        }
+    }
+}
+
+public enum DefectiveCleanupGuardResult: Sendable, Equatable {
+    case allowed
+    case invalidIDs
+    case notVerificationFailed
+    case originalMissing
+    case savedCopyMissing
+}
+
+/// Pure, deterministic boundary guards shared by `AppViewModel`, `AppSystemHelpers`, and `PhotoLibraryActor`
+/// so critical safety invariants can be verified directly in offline SwiftPM tests.
+public enum SafetyGuards: Sendable {
+    // MARK: - C01: Revision Fingerprinting
+
+    /// Computes a deterministic revision fingerprint capturing modification timestamp (microseconds),
+    /// dimensions, duration (milliseconds), and sorted resource metadata so same-date edits/crops are detected.
+    public static func makeRevisionFingerprint(
+        modificationDate: Date?,
+        pixelWidth: Int,
+        pixelHeight: Int,
+        durationSeconds: TimeInterval?,
+        resources: [AssetResourceSummary]
+    ) -> String {
+        let modPart: String = {
+            guard let modificationDate, modificationDate.timeIntervalSinceReferenceDate.isFinite else {
+                return "nil"
+            }
+            let micros = Int64((modificationDate.timeIntervalSinceReferenceDate * 1_000_000.0).rounded())
+            return String(micros)
+        }()
+
+        let durPart: String = {
+            guard let durationSeconds, durationSeconds.isFinite, durationSeconds >= 0 else {
+                return "nil"
+            }
+            let millis = Int64((durationSeconds * 1_000.0).rounded())
+            return String(millis)
+        }()
+
+        let sortedResources = resources.sorted { lhs, rhs in
+            if lhs.typeRawValue != rhs.typeRawValue { return lhs.typeRawValue < rhs.typeRawValue }
+            if lhs.uniformTypeIdentifier != rhs.uniformTypeIdentifier {
+                return lhs.uniformTypeIdentifier < rhs.uniformTypeIdentifier
+            }
+            return (lhs.dataSize ?? -1) < (rhs.dataSize ?? -1)
+        }
+        let resPart = sortedResources
+            .map { "\($0.typeRawValue):\($0.uniformTypeIdentifier):\($0.dataSize.map(String.init) ?? "?")" }
+            .joined(separator: ",")
+
+        return "v1|m=\(modPart)|w=\(pixelWidth)|h=\(pixelHeight)|d=\(durPart)|r=[\(resPart)]"
+    }
+
+    /// Compares a live asset's revision state against the persisted `SourceMediaDescriptor`.
+    public static func revisionMatches(
+        expected: SourceMediaDescriptor,
+        currentFingerprint: String,
+        currentCreationDate: Date?,
+        currentModificationDate: Date?,
+        currentPixelWidth: Int,
+        currentPixelHeight: Int,
+        currentDurationSeconds: TimeInterval?
+    ) -> Bool {
+        // Check creation date parity.
+        switch (currentCreationDate, expected.creationDate) {
+        case let (cur?, exp?):
+            let drift = abs(cur.timeIntervalSince(exp))
+            if !drift.isFinite || drift > 1.0 { return false }
+        case (nil, _?), (_?, nil):
+            return false
+        case (nil, nil):
+            break
+        }
+
+        // Check exact revision fingerprint when captured.
+        if let expectedFingerprint = expected.sourceRevisionFingerprint, !expectedFingerprint.isEmpty {
+            guard currentFingerprint == expectedFingerprint else { return false }
+        }
+
+        // Check modification date if persisted.
+        if let expectedMod = expected.modificationDate {
+            guard let currentMod = currentModificationDate,
+                  currentMod.timeIntervalSince(expectedMod).isFinite,
+                  abs(currentMod.timeIntervalSince(expectedMod)) <= 0.001
+            else {
+                return false
+            }
+        }
+
+        // Check dimensions if persisted.
+        if let expectedW = expected.pixelWidth, expectedW != currentPixelWidth { return false }
+        if let expectedH = expected.pixelHeight, expectedH != currentPixelHeight { return false }
+
+        // Check video duration if applicable.
+        if expected.kind == .video, let expectedDuration = expected.durationSeconds {
+            guard let currentDurationSeconds,
+                  currentDurationSeconds.isFinite,
+                  abs(currentDurationSeconds - expectedDuration) <= 0.5
+            else {
+                return false
+            }
+        }
+
+        return true
+    }
+
+    // MARK: - C02: Keeper-Dependency Tracking Independent of Visible Groups
+
+    public static func recordDuplicateDependencies(
+        duplicateIDs: [String],
+        keeperID: String,
+        existing: [String: String]
+    ) -> [String: String] {
+        guard !keeperID.isEmpty else { return existing }
+        var updated = existing
+        for dupID in duplicateIDs where !dupID.isEmpty && dupID != keeperID {
+            updated[dupID] = keeperID
+        }
+        return updated
+    }
+
+    /// Reconciles persisted bulk-duplicate keeper dependencies after library reload or revocation.
+    /// Manual triage decisions (not in `bulkDuplicateKeeperByID`) are left completely untouched.
+    public static func reconcileKeeperDependencies(
+        bulkDuplicateKeeperByID: [String: String],
+        validPhotoIDs: Set<String>,
+        triageDecisions: [String: TriageDecision]
+    ) -> (updatedMap: [String: String], invalidatedDuplicateIDs: [String]) {
+        var updatedMap: [String: String] = [:]
+        var invalidated: [String] = []
+
+        for (dupID, keeperID) in bulkDuplicateKeeperByID.sorted(by: { $0.key < $1.key }) {
+            guard validPhotoIDs.contains(dupID),
+                  triageDecisions[dupID] == .queueForRecentlyDeleted
+            else {
+                continue
+            }
+            if !validPhotoIDs.contains(keeperID) {
+                invalidated.append(dupID)
+            } else {
+                updatedMap[dupID] = keeperID
+            }
+        }
+
+        return (updatedMap, invalidated)
+    }
+
+    /// Derives all required surviving IDs from BOTH visible `similarGroups` AND persisted `bulkDuplicateKeeperByID`.
+    public static func requiredSurvivingIDsForTriageCommit(
+        exactIDs: [String],
+        similarGroups: [SimilarPhotoGroup],
+        bulkDuplicateKeeperByID: [String: String],
+        validPhotoIDs: Set<String>
+    ) -> Result<[String], TriageCommitGuardError> {
+        let exactSet = Set(exactIDs)
+        var required: [String] = []
+        var seen: Set<String> = []
+
+        func appendRequired(_ id: String) {
+            if !id.isEmpty && seen.insert(id).inserted {
+                required.append(id)
+            }
+        }
+
+        // Enforce visible similar-group survivor invariant.
+        for group in similarGroups where group.items.contains(where: { exactSet.contains($0.id) }) {
+            if !exactSet.contains(group.keeperID), validPhotoIDs.contains(group.keeperID) {
+                appendRequired(group.keeperID)
+            } else if let survivor = group.items.first(where: { !exactSet.contains($0.id) && validPhotoIDs.contains($0.id) }) {
+                appendRequired(survivor.id)
+            } else {
+                return .failure(.emptyGroupRemaining)
+            }
+        }
+
+        // Enforce independent bulk-duplicate keeper dependency even if `similarGroups` dropped the group.
+        for id in exactIDs {
+            if let keeperID = bulkDuplicateKeeperByID[id] {
+                guard !exactSet.contains(keeperID), validPhotoIDs.contains(keeperID) else {
+                    return .failure(.missingOrQueuedKeeper(duplicateID: id, keeperID: keeperID))
+                }
+                appendRequired(keeperID)
+            }
+        }
+
+        return .success(required)
+    }
+
+    // MARK: - C05: Confirmation-ID Guard
+
+    public static func canProceedWithConfirmation(
+        confirmationID: UUID,
+        activeConfirmationID: UUID?,
+        activeSheetConfirmationID: UUID?,
+        isTaskCancelled: Bool
+    ) -> Bool {
+        !isTaskCancelled
+            && activeConfirmationID == confirmationID
+            && activeSheetConfirmationID == confirmationID
+    }
+
+    // MARK: - C07 + R2-5: Attempt-Matched Journal Merge
+
+    public static func mergeJournalIntoQueue(
+        queue: inout BatchQueueStateMachine,
+        entries: [PendingSaveJournalEntry],
+        now: Date = Date()
+    ) -> (matchedPlaceholders: [String: String], orphanOriginalIDs: [String], mutated: Bool) {
+        var matchedPlaceholders: [String: String] = [:]
+        var orphanOriginalIDs: [String] = []
+        var mutated = false
+
+        for entry in entries {
+            guard let record = queue.items[entry.originalAssetID],
+                  let recordAttemptID = record.activeAttemptID,
+                  recordAttemptID == entry.attemptID
+            else {
+                orphanOriginalIDs.append(entry.originalAssetID)
+                continue
+            }
+
+            switch record.state {
+            case .savingToPhotos(placeholderAssetID: nil):
+                if (try? queue.transition(
+                    entry.originalAssetID,
+                    to: .savingToPhotos(placeholderAssetID: entry.placeholderAssetID),
+                    now: now
+                )) != nil {
+                    mutated = true
+                    matchedPlaceholders[entry.originalAssetID] = entry.placeholderAssetID
+                } else {
+                    orphanOriginalIDs.append(entry.originalAssetID)
+                }
+
+            case let .savingToPhotos(placeholderAssetID: existing?) where existing == entry.placeholderAssetID:
+                matchedPlaceholders[entry.originalAssetID] = entry.placeholderAssetID
+
+            case .interruptedDuringSave(placeholderAssetID: nil):
+                matchedPlaceholders[entry.originalAssetID] = entry.placeholderAssetID
+
+            case let .interruptedDuringSave(placeholderAssetID: existing?) where existing == entry.placeholderAssetID:
+                matchedPlaceholders[entry.originalAssetID] = entry.placeholderAssetID
+
+            default:
+                orphanOriginalIDs.append(entry.originalAssetID)
+            }
+        }
+
+        return (matchedPlaceholders, orphanOriginalIDs, mutated)
+    }
+
+    // MARK: - C09: Defective Copy Cleanup Guard
+
+    public static func canDeleteDefectiveCopy(
+        record: QueueItemRecord?,
+        savedID: String,
+        originalID: String,
+        originalExistsInLibrary: Bool,
+        savedExistsInLibrary: Bool
+    ) -> DefectiveCleanupGuardResult {
+        guard !savedID.isEmpty, !originalID.isEmpty, savedID != originalID else {
+            return .invalidIDs
+        }
+        guard let record,
+              record.id == originalID,
+              case let .verificationFailed(recordedSavedID, _) = record.state,
+              recordedSavedID == savedID
+        else {
+            return .notVerificationFailed
+        }
+        guard originalExistsInLibrary else {
+            return .originalMissing
+        }
+        guard savedExistsInLibrary else {
+            return .savedCopyMissing
+        }
+        return .allowed
+    }
+}

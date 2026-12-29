@@ -7,6 +7,7 @@ struct VideosTabView: View {
 
     @State private var isBatchSelecting = false
     @State private var selectedVideoIDs: Set<String> = []
+    @State private var isQueueExpanded = false
 
     var body: some View {
         NavigationStack {
@@ -109,6 +110,10 @@ struct VideosTabView: View {
                     batchActionBar
                 }
 
+                if viewModel.activeQueueCount > 0 {
+                    activeQueueCard
+                }
+
                 HStack {
                     Text("Videos (Largest First)")
                         .font(.headline)
@@ -144,6 +149,63 @@ struct VideosTabView: View {
             .padding(.vertical, 12)
         }
         .background(Color(uiColor: .systemGroupedBackground))
+    }
+
+    private var activeQueueCard: some View {
+        DisclosureGroup(isExpanded: $isQueueExpanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(viewModel.activeQueueItems) { record in
+                    HStack(spacing: 10) {
+                        Image(systemName: record.job.source.kind == .video ? "film" : "photo")
+                            .foregroundStyle(ShrinkrollPalette.slateAccent)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(queueItemTitle(record))
+                                .font(.footnote.weight(.semibold))
+                                .lineLimit(1)
+                            Text("\(record.job.preset.displayName) • \(DecimalByteFormatter.format(record.job.source.originalBytes))")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Spacer(minLength: 4)
+                        StatusBadgePill(
+                            text: AppSystemHelpers.queueStateLabel(for: record.state),
+                            tint: ShrinkrollPalette.pineAccent
+                        )
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "list.bullet.rectangle")
+                    .foregroundStyle(ShrinkrollPalette.pineAccent)
+                    .accessibilityHidden(true)
+                Text("Active Queue (\(viewModel.activeQueueCount))")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+            }
+            .frame(minHeight: 44, alignment: .leading)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(ShrinkrollPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(ShrinkrollPalette.border, lineWidth: 1)
+        )
+    }
+
+    private func queueItemTitle(_ record: QueueItemRecord) -> String {
+        if record.job.source.kind == .video, let v = viewModel.videos.first(where: { $0.id == record.id }) {
+            return viewModel.videoDisplayTitle(v)
+        }
+        if record.job.source.kind == .photo, let p = viewModel.photos.first(where: { $0.id == record.id }) {
+            return viewModel.photoDisplayTitle(p)
+        }
+        return record.job.source.kind == .video ? "Queued Video" : "Queued Photo"
     }
 
     private var batchActionBar: some View {

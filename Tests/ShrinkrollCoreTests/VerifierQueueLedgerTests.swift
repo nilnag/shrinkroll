@@ -549,4 +549,138 @@ final class VerifierQueueLedgerTests: XCTestCase {
         try store.save(ledger)
         XCTAssertEqual(try store.load(), ledger)
     }
+
+    func testBackwardCompatibleDecodingAndMetadataPreservationEnforcement() throws {
+        // Legacy JSON lacking modificationDate, pixelWidth/Height, sourceRevisionFingerprint,
+        // isFavorite, userAlbumIDs, isHDR, hdrTransferFunction, and activeAttemptID must decode cleanly.
+        let legacyQueueJSON = """
+        {
+          "items": {
+            "legacy-1": {
+              "id": "legacy-1",
+              "job": {
+                "codec": "hevc",
+                "expectation": {
+                  "preserveGPS": true,
+                  "verifyCaption": false
+                },
+                "preset": "balanced1080p",
+                "source": {
+                  "assetID": "legacy-1",
+                  "audioTrackCount": 1,
+                  "durationSeconds": 30.0,
+                  "kind": "video",
+                  "originalBytes": 50000000,
+                  "videoTrackCount": 1
+                }
+              },
+              "state": { "queued": {} },
+              "updatedAt": 0
+            }
+          },
+          "orderedIDs": ["legacy-1"]
+        }
+        """
+        let decoded = try JSONDecoder().decode(BatchQueueStateMachine.self, from: Data(legacyQueueJSON.utf8))
+        let record = try XCTUnwrap(decoded.items["legacy-1"])
+        XCTAssertNil(record.activeAttemptID)
+        XCTAssertNil(record.job.source.modificationDate)
+        XCTAssertNil(record.job.source.sourceRevisionFingerprint)
+        XCTAssertFalse(record.job.source.isFavorite)
+        XCTAssertEqual(record.job.source.userAlbumIDs, [])
+        XCTAssertFalse(record.job.source.isHDR)
+        XCTAssertNil(record.job.source.hdrTransferFunction)
+
+        // Favorite & album membership preservation must fail closed when unmatched.
+        let richSource = SourceMediaDescriptor(
+            assetID: "orig-meta",
+            kind: .video,
+            originalBytes: 100_000_000,
+            durationSeconds: 45.0,
+            videoTrackCount: 1,
+            audioTrackCount: 1,
+            creationDate: baseDate,
+            location: nil,
+            caption: nil,
+            modificationDate: baseDate,
+            pixelWidth: 1920,
+            pixelHeight: 1080,
+            sourceRevisionFingerprint: "v1|fp",
+            isFavorite: true,
+            userAlbumIDs: ["alb-1", "alb-2"],
+            isHDR: true,
+            hdrTransferFunction: "PQ"
+        )
+        let exp = EncodeExpectation(trimRange: nil, targetCapBytes: nil, preserveGPS: true, verifyCaption: false)
+
+        let badFav = SavedAssetDescriptor(
+            assetID: "saved-meta", existsLocally: true, isPlayableOrDecodable: true,
+            outputBytes: 25_000_000, durationSeconds: 45.0, videoTrackCount: 1,
+            playableAudioTrackCount: 1, creationDate: baseDate, location: nil, caption: nil,
+            favoriteMatched: false, albumsMatched: true, hdrTransferFunction: "PQ"
+        )
+        XCTAssertEqual(PostSaveVerifier.verify(source: richSource, saved: badFav, expectation: exp), .failed(reasons: [.favoriteMismatch]))
+
+        let badAlbums = SavedAssetDescriptor(
+            assetID: "saved-meta", existsLocally: true, isPlayableOrDecodable: true,
+            outputBytes: 25_000_000, durationSeconds: 45.0, videoTrackCount: 1,
+            playableAudioTrackCount: 1, creationDate: baseDate, location: nil, caption: nil,
+            favoriteMatched: true, albumsMatched: false, hdrTransferFunction: "PQ"
+        )
+        XCTAssertEqual(PostSaveVerifier.verify(source: richSource, saved: badAlbums, expectation: exp), .failed(reasons: [.albumMembershipMismatch]))
+
+        let bothMatched = SavedAssetDescriptor(
+            assetID: "saved-meta", existsLocally: true, isPlayableOrDecodable: true,
+            outputBytes: 25_000_000, durationSeconds: 45.0, videoTrackCount: 1,
+            playableAudioTrackCount: 1, creationDate: baseDate, location: nil, caption: nil,
+            favoriteMatched: true, albumsMatched: true, hdrTransferFunction: "PQ"
+        )
+        guard case .passed = PostSaveVerifier.verify(source: richSource, saved: bothMatched, expectation: exp) else {
+            return XCTFail("Expected pass when favoriteMatched and albumsMatched are true")
+        }
+
+        // Non-finite modificationDate must be rejected by isValidForPersistence.
+        let badModSource = SourceMediaDescriptor(
+            assetID: "bad-mod", kind: .photo, originalBytes: 5_000_000,
+            durationSeconds: nil, videoTrackCount: 0, audioTrackCount: 0,
+            creationDate: baseDate, location: nil, caption: nil,
+            modificationDate: Date(timeIntervalSinceReferenceDate: .infinity)
+        )
+        let badModJob = CompressionJobSpec(preset: .balanced1080p, codec: .hevc, source: badModSource, expectation: exp)
+        XCTAssertFalse(badModJob.isValidForPersistence)
+    }
+
+    func testQueueActiveAttemptIDPersistsAcrossRecoveryAndClearsOnTerminalTransitions() throws {
+        var machine = BatchQueueStateMachine()
+        let attemptID = UUID()
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "a-pin"), now: baseDate), .enqueued)
+        try machine.transition("a-pin", to: .encoding(progress: 1.0), now: baseDate)
+        try machine.setActiveAttemptID(attemptID, for: "a-pin", now: baseDate)
+        try machine.transition("a-pin", to: .savingToPhotos(placeholderAssetID: nil), now: baseDate)
+
+        let tmpURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("shrinkroll-attempt-pin-\(UUID().uuidString)")
+            .appendingPathComponent("queue.json")
+        defer { try? FileManager.default.removeItem(at: tmpURL.deletingLastPathComponent()) }
+        let store = QueuePersistenceStore(fileURL: tmpURL)
+        try store.save(machine)
+
+        var reloaded = try store.load()
+        XCTAssertEqual(reloaded.items["a-pin"]?.activeAttemptID, attemptID)
+        _ = reloaded.recoverOnLaunch(now: baseDate.addingTimeInterval(5))
+        XCTAssertEqual(reloaded.items["a-pin"]?.state, .interruptedDuringSave(placeholderAssetID: nil))
+        XCTAssertEqual(reloaded.items["a-pin"]?.activeAttemptID, attemptID)
+
+        // Advancing to ready and accepting delete clears activeAttemptID.
+        try reloaded.transition("a-pin", to: .verifyingSavedAsset(savedAssetID: "s-pin"), now: baseDate)
+        _ = try reloaded.verifyAndAdvance(for: "a-pin", saved: sampleSaved(assetID: "s-pin"), now: baseDate)
+        try reloaded.markDeleteAccepted(for: "a-pin", now: baseDate)
+        XCTAssertNil(reloaded.items["a-pin"]?.activeAttemptID)
+
+        // Also check markSaveFailed clears activeAttemptID.
+        XCTAssertEqual(reloaded.enqueue(job: sampleJob(assetID: "a-fail"), now: baseDate), .enqueued)
+        try reloaded.setActiveAttemptID(UUID(), for: "a-fail", now: baseDate)
+        try reloaded.markSaveFailed(for: "a-fail", reason: "boom", now: baseDate)
+        XCTAssertNil(reloaded.items["a-fail"]?.activeAttemptID)
+    }
 }

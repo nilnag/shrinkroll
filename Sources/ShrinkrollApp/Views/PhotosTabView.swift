@@ -9,6 +9,8 @@ struct PhotosTabView: View {
     @State private var dragOffsetX: CGFloat = 0
     @State private var showDeleteQueuedConfirmation = false
     @State private var pendingTriageDeleteIDs: [String] = []
+    @State private var isBatchSelectingPhotos = false
+    @State private var selectedPhotoIDs: Set<String> = []
 
     var body: some View {
         NavigationStack {
@@ -337,7 +339,7 @@ struct PhotosTabView: View {
                 }
             }
 
-            Button { viewModel.queueDuplicateIDs(group.duplicateIDs) } label: {
+            Button { viewModel.queueDuplicateIDs(group.duplicateIDs, keeperID: group.keeperID) } label: {
                 Label("Queue \(group.duplicateIDs.count) Duplicate(s)", systemImage: "trash")
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
@@ -351,7 +353,51 @@ struct PhotosTabView: View {
 
     private var largePhotosSection: some View {
         LazyVStack(alignment: .leading, spacing: 10) {
-            Text("Large Photos (Largest First)").font(.headline)
+            HStack {
+                Text("Large Photos (Largest First)").font(.headline)
+                Spacer()
+                if !viewModel.largePhotosSorted.isEmpty {
+                    Button {
+                        isBatchSelectingPhotos.toggle()
+                        if !isBatchSelectingPhotos { selectedPhotoIDs.removeAll() }
+                    } label: {
+                        Text(isBatchSelectingPhotos ? "Done" : "Select")
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .disabled(viewModel.isEncoding)
+                }
+            }
+
+            if isBatchSelectingPhotos {
+                HStack(spacing: 10) {
+                    Text("\(selectedPhotoIDs.count) selected")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                    Spacer()
+                    Button {
+                        let ordered = viewModel.largePhotosSorted
+                            .map(\.id)
+                            .filter { selectedPhotoIDs.contains($0) }
+                        selectedPhotoIDs.removeAll()
+                        isBatchSelectingPhotos = false
+                        viewModel.prepareBatchPhotoCompression(ordered)
+                    } label: {
+                        Text("Queue Selected")
+                            .frame(minHeight: 44)
+                            .padding(.horizontal, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ShrinkrollPalette.pineButton)
+                    .disabled(selectedPhotoIDs.isEmpty || viewModel.isEncoding)
+                }
+                .padding(12)
+                .background(ShrinkrollPalette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(ShrinkrollPalette.border, lineWidth: 1)
+                )
+            }
+
             if viewModel.largePhotosSorted.isEmpty {
                 ContentUnavailableView(
                     "No Photos Found",
@@ -362,6 +408,7 @@ struct PhotosTabView: View {
                 ForEach(viewModel.largePhotosSorted.prefix(50)) { photo in
                     let eligibility = viewModel.eligibility(for: photo)
                     let sizeText = photo.knownByteSize.map { DecimalByteFormatter.format($0) } ?? (photo.isInCloud ? "In iCloud — size unknown" : "Size unavailable")
+                    let isSelected = selectedPhotoIDs.contains(photo.id)
                     HStack(spacing: 12) {
                         AssetThumbnailView(assetID: photo.id, fallbackSymbol: "photo.fill")
                         VStack(alignment: .leading, spacing: 4) {
@@ -375,19 +422,37 @@ struct PhotosTabView: View {
                             }
                         }
                         Spacer()
-                        Button {
-                            viewModel.preparePhotoCompression(photo)
-                        } label: {
-                            Text("Shrink")
-                                .frame(minHeight: 44)
-                                .padding(.horizontal, 6)
+                        if isBatchSelectingPhotos {
+                            Button {
+                                if isSelected { selectedPhotoIDs.remove(photo.id) }
+                                else { selectedPhotoIDs.insert(photo.id) }
+                            } label: {
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .font(.title3)
+                                    .foregroundStyle(isSelected ? ShrinkrollPalette.pineAccent : ShrinkrollPalette.slateAccent)
+                                    .frame(minWidth: 44, minHeight: 44)
+                            }
+                            .disabled(!eligibility.canCompress || viewModel.isEncoding)
+                            .accessibilityLabel(isSelected ? "Deselect photo" : "Select photo for batch")
+                        } else {
+                            Button {
+                                viewModel.preparePhotoCompression(photo)
+                            } label: {
+                                Text("Shrink")
+                                    .frame(minHeight: 44)
+                                    .padding(.horizontal, 6)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(ShrinkrollPalette.pineButton)
+                            .disabled(!eligibility.canCompress || viewModel.isEncoding)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(ShrinkrollPalette.pineButton)
-                        .disabled(!eligibility.canCompress || viewModel.isEncoding)
                     }
                     .padding(12)
                     .background(ShrinkrollPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(isSelected ? ShrinkrollPalette.pineAccent : ShrinkrollPalette.border, lineWidth: isSelected ? 1.5 : 1)
+                    )
                 }
             }
         }

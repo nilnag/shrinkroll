@@ -4,6 +4,9 @@
     "Action Needed": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Action Needed" } } }
     },
+    "Active Queue (%lld)": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Active Queue (%lld)" } } }
+    },
     "Allow Photos Access": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Allow Photos Access" } } }
     },
@@ -63,6 +66,9 @@
     },
     "Delete Defective Copy": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Delete Defective Copy" } } }
+    },
+    "Deselect photo": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Deselect photo" } } }
     },
     "Dismiss": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Dismiss" } } }
@@ -154,6 +160,12 @@
     "Queue Selected": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Queue Selected" } } }
     },
+    "Queued Photo": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Queued Photo" } } }
+    },
+    "Queued Video": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Queued Video" } } }
+    },
     "Rate on the App Store": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Rate on the App Store" } } }
     },
@@ -198,6 +210,9 @@
     },
     "Select More Photos…": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Select More Photos…" } } }
+    },
+    "Select photo for batch": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Select photo for batch" } } }
     },
     "Settings": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Settings" } } }

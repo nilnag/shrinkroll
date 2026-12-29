@@ -22,38 +22,9 @@ public actor PhotoCompressionEngine {
         let clampedQuality = min(1.0, max(0.1, quality.isFinite ? quality : 0.78))
         let maxEdge = max(64, targetMaxLongEdge)
 
-        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil) else {
-            throw ShrinkrollServiceError.invalidMedia("Could not decode source image.")
-        }
-        let frameCount = CGImageSourceGetCount(source)
-        guard frameCount > 0 else {
-            throw ShrinkrollServiceError.invalidMedia("Source image contains no frames.")
-        }
-        guard frameCount == 1 else {
-            throw ShrinkrollServiceError.invalidMedia("Animated or multi-frame images are not supported.")
-        }
-        guard CGImageSourceGetStatus(source) == .statusComplete,
-              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
-        else {
-            throw ShrinkrollServiceError.invalidMedia("Source image is incomplete or truncated.")
-        }
-
+        // Verify container structure + full pixel decode BEFORE calling CGImageSourceCopyPropertiesAtIndex.
+        let (source, full) = try ImageIntegrityVerifier.decodeAndVerifySingleFrame(data: imageData)
         try Task.checkCancellation()
-
-        // Decode full image BEFORE calling CGImageSourceCopyPropertiesAtIndex: on macOS/iOS,
-        // reading properties first can mask `.statusIncomplete` for truncated JPEGs.
-        guard let full = CGImageSourceCreateImageAtIndex(
-            source,
-            0,
-            [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
-        ) else {
-            throw ShrinkrollServiceError.encodeFailed("Could not decode image pixels.")
-        }
-        guard CGImageSourceGetStatus(source) == .statusComplete,
-              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
-        else {
-            throw ShrinkrollServiceError.invalidMedia("Source image is incomplete or truncated.")
-        }
 
         let sourceProperties = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
         let srcWidth = (sourceProperties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? full.width

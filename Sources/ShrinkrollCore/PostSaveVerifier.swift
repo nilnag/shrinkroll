@@ -45,6 +45,34 @@ public struct SourceMediaDescriptor: Sendable, Equatable, Codable {
     public let creationDate: Date?
     public let location: Coordinate2D?
     public let caption: String?
+    public let modificationDate: Date?
+    public let pixelWidth: Int?
+    public let pixelHeight: Int?
+    public let sourceRevisionFingerprint: String?
+    public let isFavorite: Bool
+    public let userAlbumIDs: [String]
+    public let isHDR: Bool
+    public let hdrTransferFunction: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case assetID
+        case kind
+        case originalBytes
+        case durationSeconds
+        case videoTrackCount
+        case audioTrackCount
+        case creationDate
+        case location
+        case caption
+        case modificationDate
+        case pixelWidth
+        case pixelHeight
+        case sourceRevisionFingerprint
+        case isFavorite
+        case userAlbumIDs
+        case isHDR
+        case hdrTransferFunction
+    }
 
     public init(
         assetID: String,
@@ -55,7 +83,15 @@ public struct SourceMediaDescriptor: Sendable, Equatable, Codable {
         audioTrackCount: Int,
         creationDate: Date?,
         location: Coordinate2D?,
-        caption: String?
+        caption: String?,
+        modificationDate: Date? = nil,
+        pixelWidth: Int? = nil,
+        pixelHeight: Int? = nil,
+        sourceRevisionFingerprint: String? = nil,
+        isFavorite: Bool = false,
+        userAlbumIDs: [String] = [],
+        isHDR: Bool = false,
+        hdrTransferFunction: String? = nil
     ) {
         self.assetID = assetID
         self.kind = kind
@@ -66,6 +102,56 @@ public struct SourceMediaDescriptor: Sendable, Equatable, Codable {
         self.creationDate = creationDate
         self.location = location
         self.caption = caption
+        self.modificationDate = modificationDate
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        self.sourceRevisionFingerprint = sourceRevisionFingerprint
+        self.isFavorite = isFavorite
+        self.userAlbumIDs = userAlbumIDs
+        self.isHDR = isHDR
+        self.hdrTransferFunction = hdrTransferFunction
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.assetID = try container.decode(String.self, forKey: .assetID)
+        self.kind = try container.decode(MediaKind.self, forKey: .kind)
+        self.originalBytes = try container.decode(Int64.self, forKey: .originalBytes)
+        self.durationSeconds = try container.decodeIfPresent(TimeInterval.self, forKey: .durationSeconds)
+        self.videoTrackCount = try container.decode(Int.self, forKey: .videoTrackCount)
+        self.audioTrackCount = try container.decode(Int.self, forKey: .audioTrackCount)
+        self.creationDate = try container.decodeIfPresent(Date.self, forKey: .creationDate)
+        self.location = try container.decodeIfPresent(Coordinate2D.self, forKey: .location)
+        self.caption = try container.decodeIfPresent(String.self, forKey: .caption)
+        self.modificationDate = try container.decodeIfPresent(Date.self, forKey: .modificationDate)
+        self.pixelWidth = try container.decodeIfPresent(Int.self, forKey: .pixelWidth)
+        self.pixelHeight = try container.decodeIfPresent(Int.self, forKey: .pixelHeight)
+        self.sourceRevisionFingerprint = try container.decodeIfPresent(String.self, forKey: .sourceRevisionFingerprint)
+        self.isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        self.userAlbumIDs = try container.decodeIfPresent([String].self, forKey: .userAlbumIDs) ?? []
+        self.isHDR = try container.decodeIfPresent(Bool.self, forKey: .isHDR) ?? false
+        self.hdrTransferFunction = try container.decodeIfPresent(String.self, forKey: .hdrTransferFunction)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(assetID, forKey: .assetID)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(originalBytes, forKey: .originalBytes)
+        try container.encodeIfPresent(durationSeconds, forKey: .durationSeconds)
+        try container.encode(videoTrackCount, forKey: .videoTrackCount)
+        try container.encode(audioTrackCount, forKey: .audioTrackCount)
+        try container.encodeIfPresent(creationDate, forKey: .creationDate)
+        try container.encodeIfPresent(location, forKey: .location)
+        try container.encodeIfPresent(caption, forKey: .caption)
+        try container.encodeIfPresent(modificationDate, forKey: .modificationDate)
+        try container.encodeIfPresent(pixelWidth, forKey: .pixelWidth)
+        try container.encodeIfPresent(pixelHeight, forKey: .pixelHeight)
+        try container.encodeIfPresent(sourceRevisionFingerprint, forKey: .sourceRevisionFingerprint)
+        try container.encode(isFavorite, forKey: .isFavorite)
+        try container.encode(userAlbumIDs, forKey: .userAlbumIDs)
+        try container.encode(isHDR, forKey: .isHDR)
+        try container.encodeIfPresent(hdrTransferFunction, forKey: .hdrTransferFunction)
     }
 }
 
@@ -81,6 +167,9 @@ public struct SavedAssetDescriptor: Sendable, Equatable {
     public let creationDate: Date?
     public let location: Coordinate2D?
     public let caption: String?
+    public let favoriteMatched: Bool?
+    public let albumsMatched: Bool?
+    public let hdrTransferFunction: String?
 
     public init(
         assetID: String,
@@ -92,7 +181,10 @@ public struct SavedAssetDescriptor: Sendable, Equatable {
         playableAudioTrackCount: Int,
         creationDate: Date?,
         location: Coordinate2D?,
-        caption: String?
+        caption: String?,
+        favoriteMatched: Bool? = nil,
+        albumsMatched: Bool? = nil,
+        hdrTransferFunction: String? = nil
     ) {
         self.assetID = assetID
         self.existsLocally = existsLocally
@@ -104,6 +196,9 @@ public struct SavedAssetDescriptor: Sendable, Equatable {
         self.creationDate = creationDate
         self.location = location
         self.caption = caption
+        self.favoriteMatched = favoriteMatched
+        self.albumsMatched = albumsMatched
+        self.hdrTransferFunction = hdrTransferFunction
     }
 }
 
@@ -148,6 +243,8 @@ public enum VerificationFailureReason: Sendable, Equatable, Codable {
     case locationMismatch
     case unexpectedLocationRetained
     case captionMismatch
+    case favoriteMismatch
+    case albumMembershipMismatch
 }
 
 public enum PostSaveDefaultAction: String, Sendable, Equatable, Codable {
@@ -374,6 +471,14 @@ public enum PostSaveVerifier: Sendable {
             if saved.caption != sourceCaption {
                 reasons.append(.captionMismatch)
             }
+        }
+
+        if source.isFavorite && saved.favoriteMatched == false {
+            reasons.append(.favoriteMismatch)
+        }
+
+        if !source.userAlbumIDs.isEmpty && saved.albumsMatched == false {
+            reasons.append(.albumMembershipMismatch)
         }
 
         if !reasons.isEmpty {

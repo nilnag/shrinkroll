@@ -46,12 +46,20 @@ struct PreEncodeConfirmationSheet: View {
                         CalmBannerView(systemImage: "exclamationmark.triangle", title: warning.title, message: warning.message, tint: ShrinkrollPalette.cautionAccent)
                     }
                     VStack(spacing: 10) {
-                        Button { Task { await viewModel.confirmPendingEncode(confirmation) } } label: {
-                            Text("Continue & Compress").frame(maxWidth: .infinity, minHeight: 44)
+                        Button { viewModel.startConfirmPendingEncode(confirmation) } label: {
+                            if viewModel.isCheckingConfirmationNetwork {
+                                ProgressView().frame(maxWidth: .infinity, minHeight: 44)
+                            } else {
+                                Text("Continue & Compress").frame(maxWidth: .infinity, minHeight: 44)
+                            }
                         }
                         .buttonStyle(.borderedProminent).tint(ShrinkrollPalette.pineButton)
+                        .disabled(viewModel.isCheckingConfirmationNetwork)
 
-                        Button(role: .cancel) { dismiss() } label: {
+                        Button(role: .cancel) {
+                            viewModel.cancelPendingConfirmation(confirmation.confirmationID)
+                            dismiss()
+                        } label: {
                             Text("Cancel").frame(maxWidth: .infinity, minHeight: 44)
                         }
                         .buttonStyle(.bordered)
@@ -60,6 +68,9 @@ struct PreEncodeConfirmationSheet: View {
             }
             .navigationTitle("Review Before Compressing")
             .navigationBarTitleDisplayMode(.inline)
+            .onDisappear {
+                viewModel.cancelPendingConfirmation(confirmation.confirmationID)
+            }
         }
     }
 }
@@ -182,7 +193,12 @@ struct BeforeAfterPreviewSheet: View {
                     if let savedURL { compressedImage = UIImage(contentsOfFile: savedURL.path) }
                 }
             }
-            .onDisappear { originalPlayer?.pause(); compressedPlayer?.pause() }
+            .onDisappear {
+                originalPlayer?.pause()
+                compressedPlayer?.pause()
+                AppSystemHelpers.cleanupTempCompareURL(originalURL)
+                AppSystemHelpers.cleanupTempCompareURL(savedURL)
+            }
         }
     }
 
@@ -237,7 +253,18 @@ struct PostSaveVerificationSheet: View {
                         if details.hadLocation { checkRow(details.preserveGPS ? "GPS Location Preserved" : "GPS Location Stripped", true) }
                         if details.hadFavorite { checkRow(inspection.favoriteMatched ? "Favorite Preserved" : "Favorite Not Verified", inspection.favoriteMatched) }
                         if details.hadUserAlbums { checkRow(inspection.albumsMatched ? "Album Membership Preserved" : "Album Membership Partially Restored", inspection.albumsMatched) }
-                        if let colorOK = inspection.colorPreserved { checkRow(colorOK ? "HDR Color Preserved" : "Converted to SDR", colorOK) }
+                        if let colorOK = inspection.colorPreserved {
+                            let colorLabel: String = {
+                                if colorOK {
+                                    return inspection.hdrTransferFunction.map { "HDR Color Preserved (\($0))" } ?? "HDR Color Preserved"
+                                }
+                                if let src = details.sourceHDRTransfer {
+                                    return "HDR Transfer Changed (\(src) → \(inspection.hdrTransferFunction ?? "SDR"))"
+                                }
+                                return "Converted to SDR"
+                            }()
+                            checkRow(colorLabel, colorOK)
+                        }
                         if details.hadCaption {
                             checkRow(details.captionVerifiedOnOS ? "Caption Verified (iOS 27+)" : "Caption Not Carried Over (iOS 17–26 has no public write API)", details.captionVerifiedOnOS)
                         }
@@ -354,6 +381,8 @@ struct DefectiveCopySheet: View {
         case .locationMismatch: "GPS location was not preserved as requested."
         case .unexpectedLocationRetained: "GPS location remained present despite strip setting."
         case .captionMismatch: "Caption did not match the original."
+        case .favoriteMismatch: "Favorite status was not preserved on the saved copy."
+        case .albumMembershipMismatch: "User album membership was not fully restored on the saved copy."
         }
     }
 }
@@ -386,9 +415,15 @@ struct RecoverySheet: View {
             switch record.state {
             case .interruptedDuringSave:
                 if viewModel.effectivePlaceholderID(for: record) != nil {
+                    Text("Check Photos first so you do not create a duplicate if the save already completed.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Button { Task { await viewModel.reverifyRecoveredItem(record) } } label: { Text("Check Photos & Reconcile").frame(maxWidth: .infinity, minHeight: 44) }
                         .buttonStyle(.borderedProminent).tint(ShrinkrollPalette.pineButton)
+                    Button { viewModel.retryInterruptedDuringSave(record) } label: { Text("Retry From Start").frame(maxWidth: .infinity, minHeight: 44) }
+                        .buttonStyle(.bordered).tint(ShrinkrollPalette.slateAccent)
                 } else {
+                    Text("A compressed copy may already exist in Photos. Check your library before retrying from start to avoid duplicates.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Button { viewModel.retryInterruptedDuringSave(record) } label: { Text("Retry From Start").frame(maxWidth: .infinity, minHeight: 44) }
                         .buttonStyle(.borderedProminent).tint(ShrinkrollPalette.slateButton)
                 }

@@ -52,7 +52,7 @@ public actor VideoCompressionEngine {
     private struct SourceInspection: Sendable {
         let durationSeconds: TimeInterval, naturalWidth: Double, naturalHeight: Double
         let transform: CGAffineTransform, audioTrackCount: Int
-        let estimatedVideoBitrateBps: Int?, isHDR: Bool, hdrColorSpec: HDRColorSpec?
+        let estimatedVideoBitrateBps: Int?, isHDR: Bool, hdrColorSpec: HDRColorSpec?, hdrTransferFunction: String?
         var hasAudio: Bool { audioTrackCount > 0 }
     }
 
@@ -131,7 +131,8 @@ public actor VideoCompressionEngine {
         let (outWidth, outHeight) = computeOutputDimensions(
             naturalWidth: inspection.naturalWidth, naturalHeight: inspection.naturalHeight, maxLongEdge: profile.maxLongEdgePixels
         )
-        let preserveHDR = inspection.isHDR && codec == .hevc
+        // Require a known HDR color spec to preserve HDR; unknown HDR transfers fall back explicitly to SDR BT.709.
+        let preserveHDR = inspection.isHDR && codec == .hevc && inspection.hdrColorSpec != nil
         let fileType: AVFileType = preserveHDR ? .mov : .mp4
         let fileExtension = preserveHDR ? "mov" : "mp4"
 
@@ -166,7 +167,8 @@ public actor VideoCompressionEngine {
                 ) {
                 case .compliant(let bytes, _):
                     await finalizeAndEmit(outputURL: outputURL, outputBytes: bytes, sourceBytes: sourceBytes,
-                                          preserveGPS: preserveGPS, cancelFlag: cancelFlag, continuation: continuation)
+                                          preserveGPS: preserveGPS, expectedHDRTransfer: preserveHDR ? inspection.hdrTransferFunction : nil,
+                                          cancelFlag: cancelFlag, continuation: continuation)
                     return
                 case .retryRecommended(let retryBps, _, _):
                     removeFileIfExists(outputURL); isRetry = true; currentVideoBitrate = retryBps
@@ -178,7 +180,8 @@ public actor VideoCompressionEngine {
                 }
             } else {
                 await finalizeAndEmit(outputURL: outputURL, outputBytes: actualBytes, sourceBytes: sourceBytes,
-                                      preserveGPS: preserveGPS, cancelFlag: cancelFlag, continuation: continuation)
+                                      preserveGPS: preserveGPS, expectedHDRTransfer: preserveHDR ? inspection.hdrTransferFunction : nil,
+                                      cancelFlag: cancelFlag, continuation: continuation)
                 return
             }
         }
@@ -186,6 +189,7 @@ public actor VideoCompressionEngine {
 
     private nonisolated static func finalizeAndEmit(
         outputURL: URL, outputBytes: Int64, sourceBytes: Int64, preserveGPS: Bool,
+        expectedHDRTransfer: String?,
         cancelFlag: OSAllocatedUnfairLock<Bool>, continuation: AsyncStream<CompressionProgressEvent>.Continuation
     ) async {
         guard outputBytes > 0 else {
@@ -206,9 +210,16 @@ public actor VideoCompressionEngine {
             }
         }
         if isCancelled(cancelFlag) { removeFileIfExists(outputURL); continuation.yield(.cancelled); return }
-        let actualHDRPreserved = await inspectOutputHDR(url: outputURL)
+        let outputTransfer = await inspectHDRTransferFunction(url: outputURL)
+        let actualHDRPreserved: Bool = {
+            guard let expectedHDRTransfer else { return false }
+            return outputTransfer == expectedHDRTransfer
+        }()
+        if isCancelled(cancelFlag) { removeFileIfExists(outputURL); continuation.yield(.cancelled); return }
         continuation.yield(.progress(1.0))
-        continuation.yield(.finished(outputURL: outputURL, outputBytes: outputBytes, wasHDRPreserved: actualHDRPreserved))
+        if case .terminated = continuation.yield(.finished(outputURL: outputURL, outputBytes: outputBytes, wasHDRPreserved: actualHDRPreserved)) {
+            removeFileIfExists(outputURL)
+        }
     }
 
     // MARK: - AVAsset Inspection & Transcode
@@ -230,13 +241,15 @@ public actor VideoCompressionEngine {
             .naturalSize, .preferredTransform, .mediaCharacteristics, .formatDescriptions, .estimatedDataRate
         )
         let detectedSpec = detectHDRColorSpec(from: formatDescriptions)
-        let isHDR = characteristics.contains(.containsHDRVideo) || detectedSpec != nil || hasDolbyVision(formatDescriptions)
+        let transferFunction = detectHDRTransferLabel(from: formatDescriptions)
+        let isHDR = characteristics.contains(.containsHDRVideo) || detectedSpec != nil || transferFunction != nil
         let estBps: Int? = (estRate.isFinite && estRate > 0) ? Int(min(Double(estRate), Double(Int.max / 2))) : nil
         return SourceInspection(
             durationSeconds: durationSeconds, naturalWidth: abs(Double(naturalSize.width)),
             naturalHeight: abs(Double(naturalSize.height)), transform: transform,
             audioTrackCount: tracks.filter { $0.mediaType == .audio }.count,
-            estimatedVideoBitrateBps: estBps, isHDR: isHDR, hdrColorSpec: detectedSpec
+            estimatedVideoBitrateBps: estBps, isHDR: isHDR, hdrColorSpec: detectedSpec,
+            hdrTransferFunction: transferFunction
         )
     }
 
@@ -303,7 +316,8 @@ public actor VideoCompressionEngine {
         writer.shouldOptimizeForNetworkUse = true
         writer.metadata = filteredMetadata(from: sourceMetadata, preserveGPS: config.preserveGPS)
 
-        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: buildVideoWriterSettings(config: config))
+        let videoSettings = try buildVideoWriterSettings(config: config)
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         videoInput.expectsMediaDataInRealTime = false; videoInput.transform = config.inspection.transform
         guard writer.canAdd(videoInput) else { throw ShrinkrollServiceError.encodeFailed("Cannot configure video writer input.") }
         writer.add(videoInput)
@@ -381,7 +395,7 @@ public actor VideoCompressionEngine {
 
     // MARK: - Settings, Metadata & Color Utilities
 
-    private nonisolated static func buildVideoWriterSettings(config: EncodeConfig) -> [String: Any] {
+    private nonisolated static func buildVideoWriterSettings(config: EncodeConfig) throws -> [String: Any] {
         var compression: [String: Any] = [AVVideoAverageBitRateKey: max(BitrateCalculator.minimumVideoBitrateBps, config.videoBitrateBps)]
         let codecType: AVVideoCodecType
         switch config.codec {
@@ -396,15 +410,14 @@ public actor VideoCompressionEngine {
             AVVideoCompressionPropertiesKey: compression
         ]
         if config.preserveHDR {
-            let spec = config.inspection.hdrColorSpec ?? HDRColorSpec(
-                primaries: AVVideoColorPrimaries_ITU_R_2020, transferFunction: AVVideoTransferFunction_ITU_R_2100_HLG,
-                yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_2020
-            )
+            guard let spec = config.inspection.hdrColorSpec else {
+                throw ShrinkrollServiceError.encodeFailed("HDR color specification is unknown and cannot be preserved.")
+            }
             settings[AVVideoColorPropertiesKey] = [
                 AVVideoColorPrimariesKey: spec.primaries, AVVideoTransferFunctionKey: spec.transferFunction,
                 AVVideoYCbCrMatrixKey: spec.yCbCrMatrix
             ]
-        } else if config.codec == .h264 {
+        } else if config.codec == .h264 || config.inspection.isHDR {
             settings[AVVideoColorPropertiesKey] = [
                 AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
                 AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
@@ -433,16 +446,25 @@ public actor VideoCompressionEngine {
         return nil
     }
 
-    private nonisolated static func hasDolbyVision(_ descriptions: [CMFormatDescription]) -> Bool {
-        descriptions.contains { CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_DolbyVisionHEVC }
+    private nonisolated static func detectHDRTransferLabel(from descriptions: [CMFormatDescription]) -> String? {
+        if descriptions.contains(where: { CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_DolbyVisionHEVC }) {
+            return "DolbyVision"
+        }
+        for desc in descriptions {
+            guard let ext = CMFormatDescriptionGetExtensions(desc) as? [CFString: Any],
+                  let transfer = ext[kCMFormatDescriptionExtension_TransferFunction] as? String else { continue }
+            if transfer == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String) { return "PQ" }
+            if transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String) { return "HLG" }
+        }
+        return nil
     }
 
-    private nonisolated static func inspectOutputHDR(url: URL) async -> Bool {
+    public nonisolated static func inspectHDRTransferFunction(url: URL) async -> String? {
         let asset = AVURLAsset(url: url)
         guard let tracks = try? await asset.load(.tracks),
               let videoTrack = tracks.first(where: { $0.mediaType == .video }),
-              let descs = try? await videoTrack.load(.formatDescriptions) else { return false }
-        return detectHDRColorSpec(from: descs) != nil || hasDolbyVision(descs)
+              let descs = try? await videoTrack.load(.formatDescriptions) else { return nil }
+        return detectHDRTransferLabel(from: descs)
     }
 
     private nonisolated static func filteredMetadata(from items: [AVMetadataItem], preserveGPS: Bool) -> [AVMetadataItem] {

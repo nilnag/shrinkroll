@@ -83,6 +83,13 @@ struct VerificationDisplayDetails: Sendable {
     let hadUserAlbums: Bool
     let captionVerifiedOnOS: Bool
     let presetLabel: String
+    let sourceHDRTransfer: String?
+}
+
+struct BatchQueueBuildResult: Sendable {
+    let jobs: [CompressionJobSpec]
+    let skippedCount: Int
+    let skipReasonSummary: String?
 }
 
 enum ActiveSheet: Identifiable, Sendable {
@@ -320,6 +327,27 @@ enum AppSystemHelpers {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("shrinkroll-compare-\(UUID().uuidString).img")
         return (try? data.write(to: url, options: .atomic)) != nil ? url : nil
     }
+    static func cleanupTempCompareURL(_ url: URL?) {
+        guard let url, url.lastPathComponent.hasPrefix("shrinkroll-compare-") else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+    static func queueStateLabel(for state: QueueItemState) -> String {
+        switch state {
+        case .idle: "Idle"
+        case .scanning: "Scanning"
+        case .queued: "Queued"
+        case let .encoding(progress): "Encoding \(Int((progress * 100).rounded()))%"
+        case .savingToPhotos: "Saving to Photos"
+        case .verifyingSavedAsset: "Verifying"
+        case .readyForDeletePrompt: "Ready to Review"
+        case .completed: "Completed"
+        case .saveFailed: "Failed"
+        case .verificationFailed: "Verification Failed"
+        case .deleteDeclined: "Original Kept"
+        case .interruptedForRestart: "Paused"
+        case .interruptedDuringSave, .interruptedBetweenSaveAndDelete: "Needs Recovery"
+        }
+    }
     static func activeOrUnresolvedIDs(in queue: BatchQueueStateMachine) -> Set<String> {
         var ids: Set<String> = []
         for r in queue.orderedItems {
@@ -349,12 +377,12 @@ enum AppSystemHelpers {
         var placeholders: [String: String] = [:]
         var mutated = false
         do {
-            for entry in try journal.loadAll() {
-                placeholders[entry.originalAssetID] = entry.placeholderAssetID
-                if case .savingToPhotos(placeholderAssetID: nil) = queue.items[entry.originalAssetID]?.state {
-                    try? queue.transition(entry.originalAssetID, to: .savingToPhotos(placeholderAssetID: entry.placeholderAssetID))
-                    mutated = true
-                }
+            let entries = try journal.loadAll()
+            let merged = SafetyGuards.mergeJournalIntoQueue(queue: &queue, entries: entries)
+            placeholders = merged.matchedPlaceholders
+            if merged.mutated { mutated = true }
+            for orphanID in merged.orphanOriginalIDs {
+                try? journal.remove(originalAssetID: orphanID)
             }
         } catch { errorMessage = "Could not load placeholder recovery journal: \(error.localizedDescription)" }
         if !queue.recoverOnLaunch().isEmpty { mutated = true }
@@ -372,14 +400,16 @@ enum AppSystemHelpers {
                 preserveGPS: job.expectation.preserveGPS, hadLocation: job.source.location != nil,
                 hadCaption: (job.source.caption?.isEmpty == false), hadFavorite: expectedFavorite,
                 hadUserAlbums: !expectedAlbums.isEmpty, captionVerifiedOnOS: captionOSAvailable,
-                presetLabel: job.preset.displayName
+                presetLabel: job.preset.displayName,
+                sourceHDRTransfer: job.source.hdrTransferFunction
             )
         }
         return VerificationDisplayDetails(
             title: "Coastal Trail 4K HDR", kind: .video,
             originalBytes: inspection.descriptor.outputBytes + receipt.savedBytes, outputBytes: inspection.descriptor.outputBytes,
             hasAudio: true, hadCreationDate: true, preserveGPS: true, hadLocation: true, hadCaption: false,
-            hadFavorite: true, hadUserAlbums: false, captionVerifiedOnOS: captionOSAvailable, presetLabel: fallbackPreset.displayName
+            hadFavorite: true, hadUserAlbums: false, captionVerifiedOnOS: captionOSAvailable, presetLabel: fallbackPreset.displayName,
+            sourceHDRTransfer: "HLG"
         )
     }
     static func purgeRevokedGroups(_ groups: [SimilarPhotoGroup], validIDs: Set<String>) -> [SimilarPhotoGroup] {
@@ -406,17 +436,54 @@ enum AppSystemHelpers {
     static func buildBatchJobs(
         videoIDs: [String], videos: [VideoAssetItem], preset: CompressionPreset,
         codec: VideoCodec, preserveGPS: Bool, isOnCellular: Bool, verifyCaption: Bool
-    ) -> [CompressionJobSpec] {
-        videoIDs.compactMap { id in
-            guard let v = videos.first(where: { $0.id == id }), let src = v.makeSourceDescriptor(), !v.isInCloud else { return nil }
-            var d = v.descriptor; d.isOnCellular = isOnCellular
-            let res = MediaEligibility.evaluate(d, codec: codec); guard res.canCompress, !res.requiresConfirmationBeforeEncode else { return nil }
-            if let cap = preset.targetCapBytes {
-                if BitrateCalculator.isAlreadyWithinCap(sourceBytes: src.originalBytes, targetCapBytes: cap) { return nil }
-                if case .cannotFit = BitrateCalculator.calculate(durationSeconds: v.durationSeconds, targetCapBytes: cap, hasAudio: v.audioTrackCount > 0, sourceBytes: src.originalBytes) { return nil }
+    ) -> BatchQueueBuildResult {
+        var jobs: [CompressionJobSpec] = []
+        var skipped = 0
+        var reasons: Set<String> = []
+        for id in videoIDs {
+            guard let v = videos.first(where: { $0.id == id }) else {
+                skipped += 1; reasons.insert("unavailable"); continue
             }
-            return CompressionJobSpec(preset: preset, codec: codec, source: src, expectation: EncodeExpectation(trimRange: nil, targetCapBytes: preset.targetCapBytes, preserveGPS: preserveGPS, verifyCaption: verifyCaption))
+            if v.isInCloud { skipped += 1; reasons.insert("iCloud"); continue }
+            guard let src = v.makeSourceDescriptor() else { skipped += 1; reasons.insert("unverified metadata"); continue }
+            var d = v.descriptor; d.isOnCellular = isOnCellular
+            let res = MediaEligibility.evaluate(d, codec: codec)
+            guard res.canCompress else { skipped += 1; reasons.insert("ineligible"); continue }
+            guard !res.requiresConfirmationBeforeEncode else { skipped += 1; reasons.insert("requires confirmation"); continue }
+            if let cap = preset.targetCapBytes {
+                if BitrateCalculator.isAlreadyWithinCap(sourceBytes: src.originalBytes, targetCapBytes: cap) {
+                    skipped += 1; reasons.insert("already within cap"); continue
+                }
+                if case .cannotFit = BitrateCalculator.calculate(durationSeconds: v.durationSeconds, targetCapBytes: cap, hasAudio: v.audioTrackCount > 0, sourceBytes: src.originalBytes) {
+                    skipped += 1; reasons.insert("needs trimming"); continue
+                }
+            }
+            jobs.append(CompressionJobSpec(preset: preset, codec: codec, source: src, expectation: EncodeExpectation(trimRange: nil, targetCapBytes: preset.targetCapBytes, preserveGPS: preserveGPS, verifyCaption: verifyCaption)))
         }
+        let summary = reasons.isEmpty ? nil : reasons.sorted().joined(separator: ", ")
+        return BatchQueueBuildResult(jobs: jobs, skippedCount: skipped, skipReasonSummary: summary)
+    }
+    static func buildBatchPhotoJobs(
+        photoIDs: [String], photos: [PhotoAssetItem], preset: CompressionPreset,
+        codec: VideoCodec, preserveGPS: Bool, isOnCellular: Bool, verifyCaption: Bool
+    ) -> BatchQueueBuildResult {
+        var jobs: [CompressionJobSpec] = []
+        var skipped = 0
+        var reasons: Set<String> = []
+        for id in photoIDs {
+            guard let p = photos.first(where: { $0.id == id }) else {
+                skipped += 1; reasons.insert("unavailable"); continue
+            }
+            if p.isInCloud { skipped += 1; reasons.insert("iCloud"); continue }
+            guard let src = p.makeSourceDescriptor() else { skipped += 1; reasons.insert("unknown size"); continue }
+            var d = p.descriptor; d.isOnCellular = isOnCellular
+            let res = MediaEligibility.evaluate(d, codec: codec)
+            guard res.canCompress else { skipped += 1; reasons.insert("ineligible"); continue }
+            guard !res.requiresConfirmationBeforeEncode else { skipped += 1; reasons.insert("requires confirmation"); continue }
+            jobs.append(CompressionJobSpec(preset: preset, codec: codec, source: src, expectation: EncodeExpectation(trimRange: nil, targetCapBytes: nil, preserveGPS: preserveGPS, verifyCaption: verifyCaption)))
+        }
+        let summary = reasons.isEmpty ? nil : reasons.sorted().joined(separator: ", ")
+        return BatchQueueBuildResult(jobs: jobs, skippedCount: skipped, skipReasonSummary: summary)
     }
 }
 
@@ -474,10 +541,10 @@ enum DemoFixtures {
     static func makeVerifiedSheet(captionOSAvailable: Bool) -> ActiveSheet? {
         let date = Date(timeIntervalSince1970: 1_766_500_000)
         let coord = Coordinate2D(latitude: 37.7749, longitude: -122.4194)
-        let src = SourceMediaDescriptor(assetID: "demo-v1", kind: .video, originalBytes: 842_000_000, durationSeconds: 142, videoTrackCount: 1, audioTrackCount: 1, creationDate: date, location: coord, caption: nil)
-        let saved = SavedAssetDescriptor(assetID: "demo-v1-out", existsLocally: true, isPlayableOrDecodable: true, outputBytes: 118_400_000, durationSeconds: 142, videoTrackCount: 1, playableAudioTrackCount: 1, creationDate: date, location: coord, caption: nil)
+        let src = SourceMediaDescriptor(assetID: "demo-v1", kind: .video, originalBytes: 842_000_000, durationSeconds: 142, videoTrackCount: 1, audioTrackCount: 1, creationDate: date, location: coord, caption: nil, isFavorite: true, userAlbumIDs: [], isHDR: true, hdrTransferFunction: "HLG")
+        let saved = SavedAssetDescriptor(assetID: "demo-v1-out", existsLocally: true, isPlayableOrDecodable: true, outputBytes: 118_400_000, durationSeconds: 142, videoTrackCount: 1, playableAudioTrackCount: 1, creationDate: date, location: coord, caption: nil, favoriteMatched: true, albumsMatched: true, hdrTransferFunction: "HLG")
         guard case let .passed(receipt) = PostSaveVerifier.verify(source: src, saved: saved, expectation: EncodeExpectation(preserveGPS: true, verifyCaption: captionOSAvailable)) else { return nil }
-        return .verification(receipt: receipt, inspection: SavedAssetInspection(descriptor: saved, favoriteMatched: true, albumsMatched: true, colorPreserved: true))
+        return .verification(receipt: receipt, inspection: SavedAssetInspection(descriptor: saved, favoriteMatched: true, albumsMatched: true, colorPreserved: true, hdrTransferFunction: "HLG"))
     }
 }
 #endif
