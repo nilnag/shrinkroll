@@ -10,6 +10,416 @@
           }
         }
       }
+    },
+    "tab.videos": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Videos"
+          }
+        }
+      }
+    },
+    "tab.photos": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Photos"
+          }
+        }
+      }
+    },
+    "tab.settings": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Settings"
+          }
+        }
+      }
+    },
+    "videos.auth.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compress Videos On Device"
+          }
+        }
+      }
+    },
+    "videos.auth.description": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shrinkroll works entirely on your iPhone or iPad. Your media never leaves your device."
+          }
+        }
+      }
+    },
+    "videos.auth.allow": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow Photos Access"
+          }
+        }
+      }
+    },
+    "videos.auth.openSettings": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Settings"
+          }
+        }
+      }
+    },
+    "videos.limited.selectMore": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select More Photos…"
+          }
+        }
+      }
+    },
+    "videos.icloud.unknownSize": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In iCloud — size unknown"
+          }
+        }
+      }
+    },
+    "videos.preset.label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compression Preset"
+          }
+        }
+      }
+    },
+    "videos.compress.action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compress"
+          }
+        }
+      }
+    },
+    "videos.cancel.action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cancel"
+          }
+        }
+      }
+    },
+    "videos.resume.action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume Interrupted"
+          }
+        }
+      }
+    },
+    "photos.segment.triage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Triage"
+          }
+        }
+      }
+    },
+    "photos.segment.similar": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Similar & Screenshots"
+          }
+        }
+      }
+    },
+    "photos.segment.large": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Large Photos"
+          }
+        }
+      }
+    },
+    "photos.triage.keep": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep"
+          }
+        }
+      }
+    },
+    "photos.triage.queue": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queue for Recently Deleted"
+          }
+        }
+      }
+    },
+    "photos.triage.undo": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Undo"
+          }
+        }
+      }
+    },
+    "photos.triage.moveQueued": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Queued to Recently Deleted"
+          }
+        }
+      }
+    },
+    "photos.triage.safetyLabel": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Items move to Photos Recently Deleted (recoverable for 30 days)."
+          }
+        }
+      }
+    },
+    "photos.similar.keeper": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keeper"
+          }
+        }
+      }
+    },
+    "photos.similar.queueDuplicates": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queue Duplicates"
+          }
+        }
+      }
+    },
+    "settings.savings.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Storage Savings"
+          }
+        }
+      }
+    },
+    "settings.codec.label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default Video Codec"
+          }
+        }
+      }
+    },
+    "settings.gps.label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preserve GPS / Location Metadata"
+          }
+        }
+      }
+    },
+    "settings.gps.note": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Turn off to strip location coordinates before saving compressed copies for sharing."
+          }
+        }
+      }
+    },
+    "settings.metadata.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Metadata Preservation"
+          }
+        }
+      }
+    },
+    "settings.privacy.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privacy & Open Source"
+          }
+        }
+      }
+    },
+    "settings.privacy.dataCollected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Data Not Collected"
+          }
+        }
+      }
+    },
+    "settings.rate.label": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rate on the App Store"
+          }
+        }
+      }
+    },
+    "settings.moreApps.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More Apps by Nil Nag"
+          }
+        }
+      }
+    },
+    "sheet.confirm.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review Before Compressing"
+          }
+        }
+      }
+    },
+    "sheet.trim.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clip Exceeds Preset Cap"
+          }
+        }
+      }
+    },
+    "sheet.preview.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Before & After Preview"
+          }
+        }
+      }
+    },
+    "sheet.verify.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verified Copy Saved"
+          }
+        }
+      }
+    },
+    "sheet.verify.keepBoth": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep Both"
+          }
+        }
+      }
+    },
+    "sheet.verify.moveOriginal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Original to Recently Deleted"
+          }
+        }
+      }
+    },
+    "sheet.recovery.title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recover Interrupted Saves"
+          }
+        }
+      }
+    },
+    "sheet.recovery.reverify": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Re-Verify & Review"
+          }
+        }
+      }
+    },
+    "sheet.recovery.alreadyRemoved": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original Already Removed"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
