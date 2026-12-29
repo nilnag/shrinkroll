@@ -1,7 +1,7 @@
 import Foundation
 
 /// Compression presets using decimal megabytes (`1 MB = 1_000_000 bytes`) to match messaging and email upload caps.
-public enum CompressionPreset: String, Sendable, CaseIterable, Equatable {
+public enum CompressionPreset: String, Sendable, CaseIterable, Codable, Equatable {
     case chat10MB
     case email25MB
     case balanced1080p
@@ -35,6 +35,7 @@ public enum PostEncodeCapResult: Equatable, Sendable {
     case compliant(actualBytes: Int64, targetCapBytes: Int64)
     case retryRecommended(retryVideoBitrateBps: Int, actualBytes: Int64, targetCapBytes: Int64)
     case exceededCap(actualBytes: Int64, targetCapBytes: Int64)
+    case invalidOutput(actualBytes: Int64)
 }
 
 /// Pure, deterministic bitrate planner and post-encode size-cap verifier for Shrinkroll.
@@ -46,12 +47,18 @@ public enum BitrateCalculator: Sendable {
     public static let defaultAudioBitrateBps: Int = 96_000
     public static let retryScaleFactor: Double = 0.85
 
+    /// Returns `true` when the source asset is already within the requested byte cap and should not be upscaled.
+    public static func isAlreadyWithinCap(sourceBytes: Int64, targetCapBytes: Int64) -> Bool {
+        sourceBytes > 0 && targetCapBytes > 0 && sourceBytes <= targetCapBytes
+    }
+
     /// Computes deterministic target bitrates for a strict decimal byte cap.
     /// Returns `.cannotFit(maxDurationSeconds:targetBytes:)` whenever the clip cannot fit above the minimum bitrate floor.
     public static func calculate(
         durationSeconds: TimeInterval,
         targetCapBytes: Int64,
-        hasAudio: Bool
+        hasAudio: Bool,
+        sourceBytes: Int64? = nil
     ) -> BitrateCalculationResult {
         guard targetCapBytes > 0, durationSeconds > 0, durationSeconds.isFinite else {
             return .cannotFit(maxDurationSeconds: 0, targetBytes: max(0, targetCapBytes))
@@ -63,7 +70,14 @@ public enum BitrateCalculator: Sendable {
         let preferredAudioBps = hasAudio ? defaultAudioBitrateBps : 0
 
         let maxDuration = floor(usableBits / Double(minimumVideoBitrateBps + minAudioBps))
-        let totalBudgetBps = usableBits / durationSeconds
+        var totalBudgetBps = usableBits / durationSeconds
+        var byteCeiling = Int64(usableBytes)
+
+        if let sourceBytes, sourceBytes > 0, Double(sourceBytes) < usableBytes {
+            let sourceBudgetBps = floor((Double(sourceBytes) * 8.0) / durationSeconds)
+            totalBudgetBps = min(totalBudgetBps, sourceBudgetBps)
+            byteCeiling = min(byteCeiling, sourceBytes)
+        }
 
         guard totalBudgetBps >= Double(minimumVideoBitrateBps + minAudioBps) else {
             return .cannotFit(maxDurationSeconds: maxDuration, targetBytes: targetCapBytes)
@@ -72,9 +86,17 @@ public enum BitrateCalculator: Sendable {
         let audioBps = (totalBudgetBps >= Double(minimumVideoBitrateBps + preferredAudioBps))
             ? preferredAudioBps
             : minAudioBps
-        let videoBps = max(minimumVideoBitrateBps, Int(floor(totalBudgetBps - Double(audioBps))))
-        let rawEstimatedBytes = Int64(ceil((Double(videoBps + audioBps) * durationSeconds) / 8.0))
-        let clampedEstimatedBytes = min(rawEstimatedBytes, Int64(usableBytes))
+        let maxVideoBps = Double(Int.max / 2)
+        let rawVideoBps = min(floor(totalBudgetBps - Double(audioBps)), maxVideoBps)
+        let videoBps = max(minimumVideoBitrateBps, min(Int(rawVideoBps), Int.max / 2))
+
+        let rawEstimatedDouble = ceil((Double(videoBps + audioBps) * durationSeconds) / 8.0)
+        let clampedEstimatedBytes: Int64
+        if !rawEstimatedDouble.isFinite || rawEstimatedDouble >= Double(byteCeiling) {
+            clampedEstimatedBytes = byteCeiling
+        } else {
+            clampedEstimatedBytes = Int64(rawEstimatedDouble)
+        }
 
         return .fit(
             videoBitrateBps: videoBps,
@@ -84,15 +106,27 @@ public enum BitrateCalculator: Sendable {
     }
 
     /// Post-encode gate required because average encoder bitrate is not a hard container-size guarantee.
+    /// Strictly enforces at most a single retry when `isRetry` is `true`.
     public static func verifyEncodedSize(
         actualBytes: Int64,
         targetCapBytes: Int64,
-        usedVideoBitrateBps: Int
+        usedVideoBitrateBps: Int,
+        isRetry: Bool
     ) -> PostEncodeCapResult {
+        guard actualBytes > 0 else {
+            return .invalidOutput(actualBytes: actualBytes)
+        }
+        guard targetCapBytes > 0 else {
+            return .exceededCap(actualBytes: actualBytes, targetCapBytes: targetCapBytes)
+        }
         if actualBytes <= targetCapBytes {
             return .compliant(actualBytes: actualBytes, targetCapBytes: targetCapBytes)
         }
-        let retryBps = Int(floor(Double(usedVideoBitrateBps) * retryScaleFactor))
+        if isRetry {
+            return .exceededCap(actualBytes: actualBytes, targetCapBytes: targetCapBytes)
+        }
+        let clampedRetryBps = min(floor(Double(usedVideoBitrateBps) * retryScaleFactor), Double(Int.max / 2))
+        let retryBps = Int(clampedRetryBps)
         if retryBps >= minimumVideoBitrateBps {
             return .retryRecommended(
                 retryVideoBitrateBps: retryBps,
@@ -222,6 +256,11 @@ public struct TrimRange: Sendable, Equatable, Codable {
     public let startSeconds: TimeInterval
     public let endSeconds: TimeInterval
 
+    private enum CodingKeys: String, CodingKey {
+        case startSeconds
+        case endSeconds
+    }
+
     public var durationSeconds: TimeInterval {
         endSeconds - startSeconds
     }
@@ -241,6 +280,28 @@ public struct TrimRange: Sendable, Equatable, Codable {
         }
         self.startSeconds = startSeconds
         self.endSeconds = endSeconds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let start = try container.decode(TimeInterval.self, forKey: .startSeconds)
+        let end = try container.decode(TimeInterval.self, forKey: .endSeconds)
+        guard start.isFinite, end.isFinite, start >= 0, end > start else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: container.codingPath,
+                    debugDescription: "Invalid TrimRange: startSeconds (\(start)) and endSeconds (\(end)) must be finite with 0 <= startSeconds < endSeconds."
+                )
+            )
+        }
+        self.startSeconds = start
+        self.endSeconds = end
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(startSeconds, forKey: .startSeconds)
+        try container.encode(endSeconds, forKey: .endSeconds)
     }
 
     /// Returns a range starting at `0` clamped to `min(maxDuration, sourceDuration)`, or `nil` if inputs are invalid.

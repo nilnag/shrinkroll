@@ -25,9 +25,11 @@ public struct FeaturePrintCandidate: Sendable, Equatable, Identifiable {
         self.fileBytes = fileBytes
     }
 
-    /// Total pixel area clamped to non-negative dimensions.
+    /// Total pixel area clamped to non-negative dimensions using overflow-safe saturating multiplication.
     public var pixelArea: Int64 {
-        Int64(max(0, pixelWidth)) * Int64(max(0, pixelHeight))
+        let (product, overflow) = Int64(max(0, pixelWidth))
+            .multipliedReportingOverflow(by: Int64(max(0, pixelHeight)))
+        return overflow ? Int64.max : product
     }
 }
 
@@ -55,7 +57,7 @@ public enum SimilarityMetric: String, Sendable, Equatable {
     case l2Distance
 }
 
-/// Deterministic connected-components clusterer for on-device similarity vectors.
+/// Deterministic star-from-keeper clusterer for on-device similarity vectors.
 public enum SimilarityClusterer: Sendable {
     /// Returns `1 - cosineSimilarity(a, b)` clamped to `[0, 2]`, or `nil` for empty, mismatched, or zero-magnitude vectors.
     public static func cosineDistance(_ a: [Float], _ b: [Float]) -> Float? {
@@ -107,8 +109,9 @@ public enum SimilarityClusterer: Sendable {
         return Float(sumSq.squareRoot())
     }
 
-    /// Groups candidates into connected components where pairwise distance is `<= threshold`.
-    /// Input is sorted by `id` first so clustering and output order are completely deterministic.
+    /// Deduplicates candidates by `id` (keeping the highest-ranked entry) and groups them via deterministic
+    /// greedy star-from-keeper clustering so every duplicate is directly within `threshold` of its chosen keeper
+    /// and unrelated pan chains cannot collapse into one cluster.
     /// Keeper priority: highest `sharpnessScore` -> largest `pixelArea` -> largest `fileBytes` -> smallest `id`.
     public static func cluster(
         _ candidates: [FeaturePrintCandidate],
@@ -120,88 +123,59 @@ public enum SimilarityClusterer: Sendable {
             return []
         }
 
-        let sortedCandidates = candidates.sorted { lhs, rhs in
-            lhs.id < rhs.id
-        }
-        let count = sortedCandidates.count
-
-        var parent = Array(0..<count)
-        var rank = Array(repeating: 0, count: count)
-
-        func find(_ x: Int) -> Int {
-            var node = x
-            while parent[node] != node {
-                parent[node] = parent[parent[node]]
-                node = parent[node]
-            }
-            return node
-        }
-
-        func union(_ a: Int, _ b: Int) {
-            let rootA = find(a)
-            let rootB = find(b)
-            guard rootA != rootB else { return }
-
-            if rank[rootA] < rank[rootB] {
-                parent[rootA] = rootB
-            } else if rank[rootA] > rank[rootB] {
-                parent[rootB] = rootA
+        var deduplicatedByID: [String: FeaturePrintCandidate] = [:]
+        deduplicatedByID.reserveCapacity(candidates.count)
+        for candidate in candidates {
+            if let existing = deduplicatedByID[candidate.id] {
+                if isHigherKeeperPriority(candidate, existing) {
+                    deduplicatedByID[candidate.id] = candidate
+                }
             } else {
-                parent[rootB] = rootA
-                rank[rootA] += 1
+                deduplicatedByID[candidate.id] = candidate
             }
         }
 
-        if !threshold.isNaN, threshold >= 0 {
-            for i in 0..<count {
+        let prioritized = deduplicatedByID.values.sorted(by: isHigherKeeperPriority)
+        let count = prioritized.count
+        var assigned = Array(repeating: false, count: count)
+        let canMatch = !threshold.isNaN && threshold >= 0
+
+        var clusters: [SimilarityCluster] = []
+        for i in 0..<count {
+            if assigned[i] { continue }
+            assigned[i] = true
+
+            let keeper = prioritized[i]
+            var members: [FeaturePrintCandidate] = [keeper]
+
+            if canMatch {
                 for j in (i + 1)..<count {
+                    if assigned[j] { continue }
                     let distance: Float?
                     switch metric {
                     case .cosineDistance:
-                        distance = cosineDistance(sortedCandidates[i].vector, sortedCandidates[j].vector)
+                        distance = cosineDistance(keeper.vector, prioritized[j].vector)
                     case .l2Distance:
-                        distance = l2Distance(sortedCandidates[i].vector, sortedCandidates[j].vector)
+                        distance = l2Distance(keeper.vector, prioritized[j].vector)
                     }
 
                     if let distance, distance <= threshold {
-                        union(i, j)
+                        assigned[j] = true
+                        members.append(prioritized[j])
                     }
                 }
             }
-        }
 
-        var groupedIndices: [Int: [Int]] = [:]
-        var rootOrder: [Int] = []
-        for idx in 0..<count {
-            let root = find(idx)
-            if groupedIndices[root] == nil {
-                rootOrder.append(root)
-                groupedIndices[root] = [idx]
-            } else {
-                groupedIndices[root]?.append(idx)
-            }
-        }
-
-        var clusters: [SimilarityCluster] = []
-        for root in rootOrder {
-            guard let indices = groupedIndices[root] else { continue }
-            if !includeSingletons && indices.count < 2 {
-                continue
-            }
-
-            let orderedMembers = indices
-                .map { sortedCandidates[$0] }
-                .sorted(by: isHigherKeeperPriority)
-
-            guard let keeper = orderedMembers.first else { continue }
-            let duplicates = orderedMembers.dropFirst().map(\.id)
-            clusters.append(
-                SimilarityCluster(
-                    keeperID: keeper.id,
-                    duplicateIDs: duplicates,
-                    members: orderedMembers
+            if includeSingletons || members.count >= 2 {
+                let duplicates = members.dropFirst().map(\.id)
+                clusters.append(
+                    SimilarityCluster(
+                        keeperID: keeper.id,
+                        duplicateIDs: duplicates,
+                        members: members
+                    )
                 )
-            )
+            }
         }
 
         return clusters.sorted { lhs, rhs in
@@ -227,6 +201,19 @@ public enum SimilarityClusterer: Sendable {
         if lhs.fileBytes != rhs.fileBytes {
             return lhs.fileBytes > rhs.fileBytes
         }
-        return lhs.id < rhs.id
+        if lhs.id != rhs.id {
+            return lhs.id < rhs.id
+        }
+        if lhs.vector.count != rhs.vector.count {
+            return lhs.vector.count > rhs.vector.count
+        }
+        for (a, b) in zip(lhs.vector, rhs.vector) {
+            let av = a.isNaN ? -Float.infinity : a
+            let bv = b.isNaN ? -Float.infinity : b
+            if av != bv {
+                return av < bv
+            }
+        }
+        return false
     }
 }

@@ -79,16 +79,52 @@ final class ClusteringTriageReviewTests: XCTestCase {
         XCTAssertEqual(clusters[0].members.map(\.id), ["b", "c", "a"])
     }
 
-    func testClusterL2MetricAndTransitiveConnectedComponents() {
+    func testClusterL2MetricPreventsChainedFalseDuplicates() {
         let a = FeaturePrintCandidate(id: "a", vector: [0, 0], sharpnessScore: 0.5, pixelWidth: 100, pixelHeight: 100, fileBytes: 100)
         let b = FeaturePrintCandidate(id: "b", vector: [0.4, 0], sharpnessScore: 0.5, pixelWidth: 100, pixelHeight: 100, fileBytes: 100)
         let c = FeaturePrintCandidate(id: "c", vector: [0.8, 0], sharpnessScore: 0.8, pixelWidth: 100, pixelHeight: 100, fileBytes: 100)
 
-        // dist(a, b) = 0.4, dist(b, c) = 0.4, dist(a, c) = 0.8 > 0.5
+        // Star-from-keeper: dist(c, b) = 0.4 <= 0.5 (duplicate), dist(c, a) = 0.8 > 0.5 (must NOT chain into c!).
         let clusters = SimilarityClusterer.cluster([c, a, b], metric: .l2Distance, threshold: 0.5)
         XCTAssertEqual(clusters.count, 1)
         XCTAssertEqual(clusters[0].keeperID, "c")
-        XCTAssertEqual(clusters[0].duplicateIDs, ["a", "b"])
+        XCTAssertEqual(clusters[0].duplicateIDs, ["b"])
+
+        // 10-vector pan chain must never collapse p9 into p0.
+        var pan: [FeaturePrintCandidate] = []
+        for i in 0..<10 {
+            let angle = Double(i) * 0.35
+            pan.append(FeaturePrintCandidate(
+                id: "p\(i)",
+                vector: [Float(cos(angle)), Float(sin(angle))],
+                sharpnessScore: i == 0 ? 1.0 : 0.5,
+                pixelWidth: 100,
+                pixelHeight: 100,
+                fileBytes: 100
+            ))
+        }
+        let panClusters = SimilarityClusterer.cluster(pan, metric: .cosineDistance, threshold: 0.08)
+        for cluster in panClusters {
+            let keeper = pan.first { $0.id == cluster.keeperID }!
+            for dupID in cluster.duplicateIDs {
+                let dup = pan.first { $0.id == dupID }!
+                let dist = SimilarityClusterer.cosineDistance(keeper.vector, dup.vector)!
+                XCTAssertLessThanOrEqual(dist, 0.08 + 1e-6)
+            }
+        }
+    }
+
+    func testClusterDeduplicatesRepeatedIDsAndClampsPixelAreaOverflow() {
+        let lower = FeaturePrintCandidate(id: "a", vector: [1, 0], sharpnessScore: 0.4, pixelWidth: 10, pixelHeight: 10, fileBytes: 10)
+        let higher = FeaturePrintCandidate(id: "a", vector: [1, 0], sharpnessScore: 0.9, pixelWidth: 10, pixelHeight: 10, fileBytes: 10)
+        let clusters = SimilarityClusterer.cluster([lower, higher], threshold: 0.08, includeSingletons: true)
+        XCTAssertEqual(clusters.count, 1)
+        XCTAssertEqual(clusters[0].keeperID, "a")
+        XCTAssertEqual(clusters[0].duplicateIDs, [])
+        XCTAssertEqual(clusters[0].members.first?.sharpnessScore, 0.9)
+
+        let huge = FeaturePrintCandidate(id: "h", vector: [1, 0], sharpnessScore: 0.5, pixelWidth: Int.max, pixelHeight: Int.max, fileBytes: 1)
+        XCTAssertEqual(huge.pixelArea, Int64.max)
     }
 
     func testKeeperSelectionPriorityAndDeterminism() {
@@ -190,6 +226,29 @@ final class ClusteringTriageReviewTests: XCTestCase {
         XCTAssertEqual(model.queuedAssetIDs, [])
         XCTAssertEqual(model.remainingCount(inMonth: "2026-11"), 2)
         XCTAssertEqual(model.perform(.undo), "Nothing to undo.")
+    }
+
+    func testSwipeTriageDeduplicatesIDsHonorsMonthAndScopesUndo() {
+        var model = SwipeTriageModel(items: [
+            TriageItem(id: "a", monthKey: "2026-11", byteSize: 100, isScreenshot: false),
+            TriageItem(id: "a", monthKey: "2026-11", byteSize: 200, isScreenshot: true),
+            TriageItem(id: "b", monthKey: "2026-10", byteSize: 300, isScreenshot: false),
+        ])
+        XCTAssertEqual(model.remainingCount(inMonth: nil), 2)
+        XCTAssertEqual(model.remainingCount(inMonth: "2026-11"), 1)
+
+        // Explicit target outside supplied month must NOT mutate.
+        XCTAssertEqual(model.perform(.keep, for: "b", inMonth: "2026-11"), "Item is not in selected month.")
+        XCTAssertNil(model.decisions["b"])
+
+        _ = model.perform(.keep, for: "a", inMonth: "2026-11")
+        _ = model.perform(.queueForRecentlyDeleted, for: "b", inMonth: "2026-10")
+
+        // Month-scoped undo touches ONLY 2026-11, leaving 2026-10 intact!
+        XCTAssertEqual(model.perform(.undo, inMonth: "2026-11"), "Undid last action.")
+        XCTAssertNil(model.decisions["a"])
+        XCTAssertEqual(model.decisions["b"], .queueForRecentlyDeleted)
+        XCTAssertEqual(model.perform(.undo, inMonth: "2026-11"), "Nothing to undo in this month.")
     }
 
     func testSwipeTriageUnknownItemAndExhaustedMonth() {

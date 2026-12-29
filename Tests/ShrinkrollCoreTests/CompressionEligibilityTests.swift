@@ -48,7 +48,7 @@ final class CompressionEligibilityTests: XCTestCase {
         XCTAssertTrue(minFormatted.hasSuffix(" TB"))
     }
 
-    func testTrimRangeValidationAndClamping() {
+    func testTrimRangeValidationClampingAndCorruptJSONRejection() throws {
         XCTAssertNotNil(TrimRange(startSeconds: 0, endSeconds: 10, sourceDuration: 10))
         let mid = TrimRange(startSeconds: 5, endSeconds: 20, sourceDuration: 60)
         XCTAssertEqual(mid?.durationSeconds, 15)
@@ -71,6 +71,18 @@ final class CompressionEligibilityTests: XCTestCase {
         )
         XCTAssertNil(TrimRange.clampToMaxDuration(maxDuration: 0, sourceDuration: 300))
         XCTAssertNil(TrimRange.clampToMaxDuration(maxDuration: .nan, sourceDuration: 300))
+
+        let validData = try JSONEncoder().encode(mid!)
+        XCTAssertEqual(try JSONDecoder().decode(TrimRange.self, from: validData), mid)
+
+        let badJSONs = [
+            #"{"startSeconds":10,"endSeconds":2}"#,
+            #"{"startSeconds":-1,"endSeconds":5}"#,
+            #"{"startSeconds":3,"endSeconds":3}"#,
+        ]
+        for json in badJSONs {
+            XCTAssertThrowsError(try JSONDecoder().decode(TrimRange.self, from: Data(json.utf8)))
+        }
     }
 
     func testFreeSpaceGuardFloorMultiplierOverflowAndNegativeAvailable() {
@@ -96,7 +108,7 @@ final class CompressionEligibilityTests: XCTestCase {
         )
     }
 
-    func testMediaEligibilityCoversAllSixSkipReasonsAndSixWarnings() {
+    func testMediaEligibilityCoversAllSixSkipReasonsSixWarningsAndLossCopy() {
         let plain = MediaEligibility.evaluate(MediaDescriptor(), codec: .hevc)
         XCTAssertTrue(plain.canCompress)
         XCTAssertFalse(plain.requiresConfirmationBeforeEncode)
@@ -117,6 +129,15 @@ final class CompressionEligibilityTests: XCTestCase {
             XCTAssertEqual(result.primaryBadge, expectedReason.badgeText)
             XCTAssertFalse(expectedReason.explanation.isEmpty)
         }
+
+        // Spec §3 warning copy assertions (media-neutral edited label, RAW discard, stereo AAC mixdown).
+        XCTAssertEqual(MediaWarning.editedOriginalWillBeReplaced.title, "Edited media")
+        XCTAssertTrue(MediaWarning.editedOriginalWillBeReplaced.message.contains("Recently Deleted"))
+        XCTAssertTrue(MediaWarning.editedOriginalWillBeReplaced.message.contains("edit"))
+        XCTAssertTrue(MediaWarning.rawPlusJpegPair.message.contains("RAW"))
+        XCTAssertTrue(MediaWarning.rawPlusJpegPair.message.contains("Recently Deleted"))
+        XCTAssertTrue(MediaWarning.multiTrackAudioMixdown.message.contains("stereo AAC"))
+        XCTAssertTrue(MediaWarning.multiTrackAudioMixdown.message.contains("spatial"))
 
         let allWarningsHEVC = MediaEligibility.evaluate(
             MediaDescriptor(
@@ -151,7 +172,6 @@ final class CompressionEligibilityTests: XCTestCase {
         XCTAssertTrue(allWarningsH264.warnings.contains(.inCloudRequiresDownload))
         XCTAssertFalse(allWarningsH264.warnings.contains(.inCloudCellularDownload))
 
-        // Cellular flag without in-cloud should NOT trigger cellular download warning.
         let localOnCellular = MediaEligibility.evaluate(
             MediaDescriptor(isInCloud: false, isOnCellular: true),
             codec: .hevc

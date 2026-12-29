@@ -2,9 +2,10 @@ import XCTest
 @testable import ShrinkrollCore
 
 final class VerifierQueueLedgerTests: XCTestCase {
-    private let baseDate = Date(timeIntervalSince1970: 1_767_000_000)
+    private let baseDate = Date(timeIntervalSince1970: 1_767_000_000.75)
 
     private func sampleSource(
+        assetID: String = "orig-1",
         kind: MediaKind = .video,
         originalBytes: Int64 = 100_000_000,
         durationSeconds: TimeInterval? = 60.0,
@@ -15,7 +16,7 @@ final class VerifierQueueLedgerTests: XCTestCase {
         caption: String? = "Family picnic"
     ) -> SourceMediaDescriptor {
         SourceMediaDescriptor(
-            assetID: "orig-1",
+            assetID: assetID,
             kind: kind,
             originalBytes: originalBytes,
             durationSeconds: durationSeconds,
@@ -28,6 +29,7 @@ final class VerifierQueueLedgerTests: XCTestCase {
     }
 
     private func sampleSaved(
+        assetID: String = "saved-1",
         existsLocally: Bool = true,
         isPlayableOrDecodable: Bool = true,
         outputBytes: Int64 = 20_000_000,
@@ -39,7 +41,7 @@ final class VerifierQueueLedgerTests: XCTestCase {
         caption: String? = "Family picnic"
     ) -> SavedAssetDescriptor {
         SavedAssetDescriptor(
-            assetID: "saved-1",
+            assetID: assetID,
             existsLocally: existsLocally,
             isPlayableOrDecodable: isPlayableOrDecodable,
             outputBytes: outputBytes,
@@ -52,75 +54,104 @@ final class VerifierQueueLedgerTests: XCTestCase {
         )
     }
 
-    private func sampleExpectation(
-        expectedDurationSeconds: TimeInterval? = nil,
+    private func sampleJob(
+        assetID: String = "orig-1",
+        durationSeconds: TimeInterval = 60.0,
+        trimRange: TrimRange? = nil,
         targetCapBytes: Int64? = 25_000_000,
-        wasTrimmed: Bool = false,
         preserveGPS: Bool = true,
         verifyCaption: Bool = true
-    ) -> EncodeExpectation {
-        EncodeExpectation(
-            expectedDurationSeconds: expectedDurationSeconds,
-            targetCapBytes: targetCapBytes,
-            wasTrimmed: wasTrimmed,
-            preserveGPS: preserveGPS,
-            verifyCaption: verifyCaption
-        )
-    }
-
-    func testPostSaveVerifierPassesUntrimmedAndAcceptsMultiTrackDownmixToSingleStereoTrack() {
-        let multiTrackSource = sampleSource(audioTrackCount: 2)
-        let stereoSaved = sampleSaved(playableAudioTrackCount: 1)
-
-        let outcome = PostSaveVerifier.verify(
-            source: multiTrackSource,
-            saved: stereoSaved,
-            expectation: sampleExpectation()
-        )
-        XCTAssertEqual(
-            outcome,
-            .passed(
-                savedBytes: 80_000_000,
-                defaultAction: .offerMoveToRecentlyDeleted,
-                trimmedFootageWarning: nil
+    ) -> CompressionJobSpec {
+        CompressionJobSpec(
+            preset: .email25MB,
+            codec: .hevc,
+            source: sampleSource(assetID: assetID, durationSeconds: durationSeconds),
+            expectation: EncodeExpectation(
+                trimRange: trimRange,
+                targetCapBytes: targetCapBytes,
+                preserveGPS: preserveGPS,
+                verifyCaption: verifyCaption
             )
         )
     }
 
-    func testPostSaveVerifierTrimmedEncodeDefaultsToKeepBothWithWarning() {
-        let source = sampleSource(durationSeconds: 120.0)
-        let saved = sampleSaved(durationSeconds: 45.2)
+    func testPostSaveVerifierPassesUntrimmedAndAcceptsMultiTrackDownmixAndAntimeridian() {
+        let source = sampleSource(
+            audioTrackCount: 2,
+            location: Coordinate2D(latitude: 0.0, longitude: 179.9999)
+        )
+        let saved = sampleSaved(
+            playableAudioTrackCount: 1,
+            location: Coordinate2D(latitude: 0.0, longitude: -179.9999)
+        )
+
         let outcome = PostSaveVerifier.verify(
             source: source,
             saved: saved,
-            expectation: sampleExpectation(expectedDurationSeconds: 45.0, wasTrimmed: true)
+            expectation: EncodeExpectation(trimRange: nil, targetCapBytes: 25_000_000, preserveGPS: true, verifyCaption: true)
         )
-        XCTAssertEqual(
-            outcome,
-            .passed(
-                savedBytes: 80_000_000,
-                defaultAction: .keepBoth,
-                trimmedFootageWarning: PostSaveVerifier.trimmedWarningMessage
-            )
-        )
-
-        // Drift > 0.5s relative to trimmed expected duration must fail.
-        let drifted = PostSaveVerifier.verify(
-            source: source,
-            saved: sampleSaved(durationSeconds: 45.7),
-            expectation: sampleExpectation(expectedDurationSeconds: 45.0, wasTrimmed: true)
-        )
-        XCTAssertEqual(drifted, .failed(reasons: [.durationDrift(actualSeconds: 45.7, expectedSeconds: 45.0)]))
+        guard case let .passed(receipt) = outcome else {
+            return XCTFail("Expected pass for stereo downmix + antimeridian GPS, got \(outcome)")
+        }
+        XCTAssertEqual(receipt.originalAssetID, "orig-1")
+        XCTAssertEqual(receipt.savedAssetID, "saved-1")
+        XCTAssertEqual(receipt.savedBytes, 80_000_000)
+        XCTAssertFalse(receipt.wasTrimmed)
+        XCTAssertEqual(receipt.defaultAction, .offerMoveToRecentlyDeleted)
+        XCTAssertNil(receipt.trimmedFootageWarning)
     }
 
-    func testPostSaveVerifierFailsClosedOnEverySingleInvariant() {
+    func testPostSaveVerifierTrimmedEncodeDefaultsToKeepBothAndRejectsDrift() {
+        let source = sampleSource(durationSeconds: 120.0)
+        let trim = TrimRange(startSeconds: 0, endSeconds: 45.0, sourceDuration: 120.0)!
+        let exp = EncodeExpectation(trimRange: trim, targetCapBytes: 25_000_000, preserveGPS: true, verifyCaption: true)
+
+        let outcome = PostSaveVerifier.verify(source: source, saved: sampleSaved(durationSeconds: 45.2), expectation: exp)
+        guard case let .passed(receipt) = outcome else {
+            return XCTFail("Expected pass for trimmed copy, got \(outcome)")
+        }
+        XCTAssertTrue(receipt.wasTrimmed)
+        XCTAssertEqual(receipt.defaultAction, .keepBoth)
+        XCTAssertEqual(receipt.trimmedFootageWarning, PostSaveVerifier.trimmedWarningMessage)
+
+        let drifted = PostSaveVerifier.verify(source: source, saved: sampleSaved(durationSeconds: 45.7), expectation: exp)
+        XCTAssertEqual(drifted, .failed(reasons: [.durationDrift(actualSeconds: 45.7, expectedSeconds: 45.0)]))
+
+        // Non-trimmed copy that is 10s instead of 60s MUST fail duration drift (cannot lose footage silently).
+        let untrimmedShort = PostSaveVerifier.verify(
+            source: source,
+            saved: sampleSaved(durationSeconds: 10.0),
+            expectation: EncodeExpectation(trimRange: nil, targetCapBytes: 25_000_000, preserveGPS: true, verifyCaption: true)
+        )
+        XCTAssertEqual(untrimmedShort, .failed(reasons: [.durationDrift(actualSeconds: 10.0, expectedSeconds: 120.0)]))
+    }
+
+    func testPostSaveVerifierFailsClosedOnIdentityTracksDurationGPSAndMetadata() {
         let source = sampleSource()
-        let exp = sampleExpectation()
+        let exp = EncodeExpectation(trimRange: nil, targetCapBytes: 25_000_000, preserveGPS: true, verifyCaption: true)
 
         XCTAssertEqual(
             PostSaveVerifier.verify(source: source, saved: nil, expectation: exp),
             .failed(reasons: [.missingSavedAsset])
         )
+        XCTAssertEqual(
+            PostSaveVerifier.verify(source: source, saved: sampleSaved(assetID: "orig-1"), expectation: exp),
+            .failed(reasons: [.invalidAssetIdentity])
+        )
+        XCTAssertEqual(
+            PostSaveVerifier.verify(source: source, saved: sampleSaved(assetID: ""), expectation: exp),
+            .failed(reasons: [.invalidAssetIdentity])
+        )
+        XCTAssertEqual(
+            PostSaveVerifier.verify(source: sampleSource(videoTrackCount: 0), saved: sampleSaved(videoTrackCount: 0), expectation: exp),
+            .failed(reasons: [.missingSourceVideoTrack])
+        )
+        for badDuration in [TimeInterval.nan, .infinity, -.infinity, 0.0, -0.0] {
+            XCTAssertEqual(
+                PostSaveVerifier.verify(source: source, saved: sampleSaved(durationSeconds: badDuration), expectation: exp),
+                .failed(reasons: [.invalidDuration])
+            )
+        }
         XCTAssertEqual(
             PostSaveVerifier.verify(source: source, saved: sampleSaved(existsLocally: false), expectation: exp),
             .failed(reasons: [.notLocal])
@@ -137,17 +168,13 @@ final class VerifierQueueLedgerTests: XCTestCase {
             PostSaveVerifier.verify(
                 source: source,
                 saved: sampleSaved(outputBytes: 100_000_000),
-                expectation: sampleExpectation(targetCapBytes: nil)
+                expectation: EncodeExpectation(trimRange: nil, targetCapBytes: nil, preserveGPS: true, verifyCaption: true)
             ),
             .failed(reasons: [.notSmallerThanOriginal(outputBytes: 100_000_000, originalBytes: 100_000_000)])
         )
         XCTAssertEqual(
             PostSaveVerifier.verify(source: source, saved: sampleSaved(outputBytes: 25_000_001), expectation: exp),
             .failed(reasons: [.exceededTargetCap(actualBytes: 25_000_001, targetCapBytes: 25_000_000)])
-        )
-        XCTAssertEqual(
-            PostSaveVerifier.verify(source: source, saved: sampleSaved(durationSeconds: 60.6), expectation: exp),
-            .failed(reasons: [.durationDrift(actualSeconds: 60.6, expectedSeconds: 60.0)])
         )
         XCTAssertEqual(
             PostSaveVerifier.verify(source: source, saved: sampleSaved(videoTrackCount: 0), expectation: exp),
@@ -158,7 +185,7 @@ final class VerifierQueueLedgerTests: XCTestCase {
             .failed(reasons: [.audioDropped(sourceAudioTracks: 1)])
         )
         XCTAssertEqual(
-            PostSaveVerifier.verify(source: source, saved: sampleSaved(creationDate: baseDate.addingTimeInterval(2.0)), expectation: exp),
+            PostSaveVerifier.verify(source: source, saved: sampleSaved(creationDate: Date(timeIntervalSince1970: 1_767_000_005)), expectation: exp),
             .failed(reasons: [.creationDateMismatch])
         )
         XCTAssertEqual(
@@ -170,133 +197,152 @@ final class VerifierQueueLedgerTests: XCTestCase {
             .failed(reasons: [.captionMismatch])
         )
 
-        // When preserveGPS == false and verifyCaption == false (e.g. iOS 17-26), stripped GPS & missing caption pass.
-        let iOS17Exp = sampleExpectation(preserveGPS: false, verifyCaption: false)
-        let strippedSaved = sampleSaved(location: nil, caption: nil)
-        guard case .passed = PostSaveVerifier.verify(source: source, saved: strippedSaved, expectation: iOS17Exp) else {
-            return XCTFail("Expected pass when preserveGPS and verifyCaption are disabled")
+        // When preserveGPS == false, retaining GPS must fail (.unexpectedLocationRetained); stripping both passes.
+        let stripExp = EncodeExpectation(trimRange: nil, targetCapBytes: 25_000_000, preserveGPS: false, verifyCaption: false)
+        XCTAssertEqual(
+            PostSaveVerifier.verify(source: source, saved: sampleSaved(caption: nil), expectation: stripExp),
+            .failed(reasons: [.unexpectedLocationRetained])
+        )
+        guard case .passed = PostSaveVerifier.verify(source: source, saved: sampleSaved(location: nil, caption: nil), expectation: stripExp) else {
+            return XCTFail("Expected pass when GPS and caption are stripped with flags disabled")
         }
     }
 
-    func testBatchQueueStateMachineGuardsPersistenceAndRecovery() throws {
+    func testQueuePersistsNonFiniteDurationFailureAndSubSecondDates() throws {
         var machine = BatchQueueStateMachine()
-        machine.enqueue(originalAssetID: "a1", wasTrimmed: false, now: baseDate)
-        machine.enqueue(originalAssetID: "a2", wasTrimmed: true, now: baseDate)
-        machine.enqueue(originalAssetID: "a3", wasTrimmed: false, now: baseDate)
-        machine.enqueue(originalAssetID: "a4", wasTrimmed: false, now: baseDate)
-        machine.enqueue(originalAssetID: "a5", wasTrimmed: false, now: baseDate)
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "bad-dur"), now: baseDate), .enqueued)
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "healthy"), now: baseDate), .enqueued)
 
-        // Direct transition to readyForDeletePrompt must always be rejected.
-        XCTAssertThrowsError(
-            try machine.transition(
-                "a1",
-                to: .readyForDeletePrompt(savedAssetID: "s1", originalAssetID: "a1", savedBytes: 100, wasTrimmed: false),
-                now: baseDate
-            )
-        ) { error in
-            XCTAssertEqual(error as? QueueTransitionError, .verificationRequired)
-        }
-
-        // a1: happy path through verification -> ready -> accepted.
-        try machine.transition("a1", to: .encoding(progress: 0.4), now: baseDate)
-        try machine.transition("a1", to: .savingToPhotos, now: baseDate)
-        try machine.transition("a1", to: .verifyingSavedAsset(savedAssetID: "s1"), now: baseDate)
-        try machine.applyVerification(
-            for: "a1",
-            savedAssetID: "s1",
-            outcome: .passed(savedBytes: 80_000_000, defaultAction: .offerMoveToRecentlyDeleted, trimmedFootageWarning: nil),
-            wasTrimmed: false,
+        try machine.transition("bad-dur", to: .encoding(progress: 1.0), now: baseDate)
+        try machine.transition("bad-dur", to: .savingToPhotos(placeholderAssetID: "sv-bad"), now: baseDate)
+        try machine.transition("bad-dur", to: .verifyingSavedAsset(savedAssetID: "sv-bad"), now: baseDate)
+        let outcome = try machine.verifyAndAdvance(
+            for: "bad-dur",
+            saved: sampleSaved(assetID: "sv-bad", durationSeconds: .nan),
             now: baseDate
         )
-        try machine.markDeleteAccepted(for: "a1", now: baseDate)
-        XCTAssertEqual(machine.items["a1"]?.state, .completed(savedBytes: 80_000_000, keptBoth: false))
+        XCTAssertEqual(outcome, .failed(reasons: [.invalidDuration]))
 
-        // a2: verification fails -> refused readyForDeletePrompt.
-        try machine.transition("a2", to: .encoding(progress: 1.0), now: baseDate)
-        try machine.transition("a2", to: .savingToPhotos, now: baseDate)
-        try machine.transition("a2", to: .verifyingSavedAsset(savedAssetID: "s2"), now: baseDate)
-        try machine.applyVerification(
-            for: "a2",
-            savedAssetID: "s2",
-            outcome: .failed(reasons: [.audioDropped(sourceAudioTracks: 1)]),
-            wasTrimmed: true,
-            now: baseDate
-        )
-        XCTAssertEqual(machine.items["a2"]?.state, .verificationFailed(savedAssetID: "s2", reasons: [.audioDropped(sourceAudioTracks: 1)]))
-
-        // a3: delete declined.
-        try machine.transition("a3", to: .encoding(progress: 0.8), now: baseDate)
-        try machine.transition("a3", to: .savingToPhotos, now: baseDate)
-        try machine.transition("a3", to: .verifyingSavedAsset(savedAssetID: "s3"), now: baseDate)
-        try machine.applyVerification(
-            for: "a3",
-            savedAssetID: "s3",
-            outcome: .passed(savedBytes: 10_000_000, defaultAction: .offerMoveToRecentlyDeleted, trimmedFootageWarning: nil),
-            wasTrimmed: false,
-            now: baseDate
-        )
-        try machine.markDeleteDeclined(for: "a3", now: baseDate)
-        XCTAssertEqual(machine.items["a3"]?.state, .deleteDeclined(savedAssetID: "s3"))
-
-        // a4: mid-encode -> recovers to interruptedForRestart -> can restart to queued.
-        try machine.transition("a4", to: .encoding(progress: 0.5), now: baseDate)
-
-        // a5: readyForDeletePrompt -> persists -> recovers to interruptedBetweenSaveAndDelete.
-        try machine.transition("a5", to: .encoding(progress: 0.9), now: baseDate)
-        try machine.transition("a5", to: .savingToPhotos, now: baseDate)
-        try machine.transition("a5", to: .verifyingSavedAsset(savedAssetID: "s5"), now: baseDate)
-        try machine.applyVerification(
-            for: "a5",
-            savedAssetID: "s5",
-            outcome: .passed(savedBytes: 50_000_000, defaultAction: .offerMoveToRecentlyDeleted, trimmedFootageWarning: nil),
-            wasTrimmed: false,
-            now: baseDate
-        )
+        try machine.transition("healthy", to: .encoding(progress: 0.4), now: baseDate)
 
         let tmpURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("shrinkroll-queue-test-\(UUID().uuidString)")
+            .appendingPathComponent("shrinkroll-queue-nan-\(UUID().uuidString)")
             .appendingPathComponent("queue.json")
         defer { try? FileManager.default.removeItem(at: tmpURL.deletingLastPathComponent()) }
 
         let store = QueuePersistenceStore(fileURL: tmpURL)
         try store.save(machine)
-        var reloaded = try store.load()
+        let reloaded = try store.load()
         XCTAssertEqual(reloaded, machine)
-
-        let recoveredIDs = reloaded.recoverOnLaunch(now: baseDate.addingTimeInterval(60))
-        XCTAssertEqual(recoveredIDs, ["a4", "a5"])
-        XCTAssertEqual(reloaded.items["a4"]?.state, .interruptedForRestart)
-        XCTAssertEqual(
-            reloaded.items["a5"]?.state,
-            .interruptedBetweenSaveAndDelete(savedAssetID: "s5", originalAssetID: "a5", savedBytes: 50_000_000, wasTrimmed: false)
-        )
-
-        try reloaded.restartInterrupted(for: "a4", now: baseDate.addingTimeInterval(61))
-        XCTAssertEqual(reloaded.items["a4"]?.state, .queued)
+        XCTAssertEqual(reloaded.items["bad-dur"]?.updatedAt.timeIntervalSince1970 ?? 0, baseDate.timeIntervalSince1970, accuracy: 0.001)
     }
 
-    func testBatchQueueSaveFailedAndVerifyingRecovery() throws {
+    func testQueueFullRecoveryExitsVerifyAndAdvanceAndEnqueueResults() throws {
         var machine = BatchQueueStateMachine()
-        machine.enqueue(originalAssetID: "fail-1", wasTrimmed: false, now: baseDate)
-        try machine.transition("fail-1", to: .encoding(progress: 0.2), now: baseDate)
-        try machine.markSaveFailed(for: "fail-1", reason: "Disk full", now: baseDate)
-        XCTAssertEqual(machine.items["fail-1"]?.state, .saveFailed(reason: "Disk full"))
+        let trim = TrimRange(startSeconds: 0, endSeconds: 20.0, sourceDuration: 120.0)!
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "a-enc"), now: baseDate), .enqueued)
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "a-enc"), now: baseDate), .ignoredAlreadyInFlight)
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "a-save"), now: baseDate), .enqueued)
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "a-ver", durationSeconds: 120.0, trimRange: trim), now: baseDate), .enqueued)
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "a-ready"), now: baseDate), .enqueued)
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "a-def"), now: baseDate), .enqueued)
 
-        machine.enqueue(originalAssetID: "ver-1", wasTrimmed: true, now: baseDate)
-        try machine.transition("ver-1", to: .encoding(progress: 1.0), now: baseDate)
-        try machine.transition("ver-1", to: .savingToPhotos, now: baseDate)
-        try machine.transition("ver-1", to: .verifyingSavedAsset(savedAssetID: "sv-1"), now: baseDate)
-        let recovered = machine.recoverOnLaunch(now: baseDate.addingTimeInterval(5))
-        XCTAssertEqual(recovered, ["ver-1"])
-        XCTAssertEqual(
-            machine.items["ver-1"]?.state,
-            .interruptedBetweenSaveAndDelete(savedAssetID: "sv-1", originalAssetID: "ver-1", savedBytes: 0, wasTrimmed: true)
+        // Direct transition to readyForDeletePrompt always blocked.
+        let dummyOutcome = PostSaveVerifier.verify(
+            source: sampleSource(assetID: "a-ready"),
+            saved: sampleSaved(assetID: "s-ready"),
+            expectation: EncodeExpectation(trimRange: nil, targetCapBytes: 25_000_000, preserveGPS: true, verifyCaption: true)
         )
+        guard case let .passed(readyReceipt) = dummyOutcome else {
+            return XCTFail("Expected valid receipt")
+        }
+        XCTAssertThrowsError(try machine.transition("a-ready", to: .readyForDeletePrompt(receipt: readyReceipt), now: baseDate)) { err in
+            XCTAssertEqual(err as? QueueTransitionError, .verificationRequired)
+        }
+
+        // Prepare each in-flight state.
+        try machine.transition("a-enc", to: .encoding(progress: 0.5), now: baseDate)
+        try machine.transition("a-save", to: .encoding(progress: 1.0), now: baseDate)
+        try machine.transition("a-save", to: .savingToPhotos(placeholderAssetID: nil), now: baseDate)
+        try machine.transition("a-save", to: .savingToPhotos(placeholderAssetID: "ph-save"), now: baseDate)
+
+        try machine.transition("a-ver", to: .encoding(progress: 1.0), now: baseDate)
+        try machine.transition("a-ver", to: .savingToPhotos(placeholderAssetID: "s-ver"), now: baseDate)
+        try machine.transition("a-ver", to: .verifyingSavedAsset(savedAssetID: "s-ver"), now: baseDate)
+
+        try machine.transition("a-ready", to: .encoding(progress: 1.0), now: baseDate)
+        try machine.transition("a-ready", to: .savingToPhotos(placeholderAssetID: "s-ready"), now: baseDate)
+        try machine.transition("a-ready", to: .verifyingSavedAsset(savedAssetID: "s-ready"), now: baseDate)
+        _ = try machine.verifyAndAdvance(for: "a-ready", saved: sampleSaved(assetID: "s-ready"), now: baseDate)
+
+        // Mismatched savedAssetID throws without mutating.
+        try machine.transition("a-def", to: .encoding(progress: 1.0), now: baseDate)
+        try machine.transition("a-def", to: .savingToPhotos(placeholderAssetID: "s-def"), now: baseDate)
+        try machine.transition("a-def", to: .verifyingSavedAsset(savedAssetID: "s-def"), now: baseDate)
+        XCTAssertThrowsError(try machine.verifyAndAdvance(for: "a-def", saved: sampleSaved(assetID: "WRONG"), now: baseDate))
+        _ = try machine.verifyAndAdvance(for: "a-def", saved: sampleSaved(assetID: "s-def", playableAudioTrackCount: 0), now: baseDate)
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "a-def"), now: baseDate), .ignoredAlreadyInFlight)
+        XCTAssertThrowsError(try machine.removeItem(for: "a-def"))
+
+        // Persist, reload, and recover from ALL in-flight states using ONLY reloaded JSON!
+        let tmpURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("shrinkroll-queue-rec-\(UUID().uuidString)")
+            .appendingPathComponent("queue.json")
+        defer { try? FileManager.default.removeItem(at: tmpURL.deletingLastPathComponent()) }
+        let store = QueuePersistenceStore(fileURL: tmpURL)
+        try store.save(machine)
+        var reloaded = try store.load()
+
+        let recovered = reloaded.recoverOnLaunch(now: baseDate.addingTimeInterval(10))
+        XCTAssertEqual(recovered, ["a-enc", "a-save", "a-ver", "a-ready"])
+        // Repeated recovery must be idempotent.
+        XCTAssertEqual(reloaded.recoverOnLaunch(now: baseDate.addingTimeInterval(20)), [])
+
+        XCTAssertEqual(reloaded.items["a-enc"]?.state, .interruptedForRestart)
+        try reloaded.restartInterrupted(for: "a-enc")
+        XCTAssertEqual(reloaded.items["a-enc"]?.state, .queued)
+
+        XCTAssertEqual(reloaded.items["a-save"]?.state, .interruptedDuringSave(placeholderAssetID: "ph-save"))
+        try reloaded.transition("a-save", to: .verifyingSavedAsset(savedAssetID: "ph-save"))
+
+        // Trimmed copy killed during verifyingSavedAsset re-verifies with persisted trimRange!
+        XCTAssertEqual(
+            reloaded.items["a-ver"]?.state,
+            .interruptedBetweenSaveAndDelete(savedAssetID: "s-ver", originalAssetID: "a-ver", receipt: nil)
+        )
+        let reVerified = try reloaded.verifyAndAdvance(for: "a-ver", saved: sampleSaved(assetID: "s-ver", durationSeconds: 20.1))
+        guard case let .passed(trimReceipt) = reVerified else {
+            return XCTFail("Expected trimmed re-verification to pass using persisted job spec")
+        }
+        XCTAssertTrue(trimReceipt.wasTrimmed)
+        try reloaded.markKeepBoth(for: "a-ver")
+        XCTAssertEqual(reloaded.items["a-ver"]?.state, .completed(savedBytes: 0, keptBoth: true))
+        XCTAssertEqual(reloaded.enqueue(job: sampleJob(assetID: "a-ver"), now: baseDate), .reEnqueued)
+
+        // Interrupted ready item can choose markOriginalAlreadyDeleted or markDeleteDeclined or markKeepBoth.
+        try reloaded.markOriginalAlreadyDeleted(for: "a-ready")
+        XCTAssertEqual(reloaded.items["a-ready"]?.state, .completed(savedBytes: 80_000_000, keptBoth: false))
+        try reloaded.removeItem(for: "a-ready")
+        XCTAssertNil(reloaded.items["a-ready"])
+
+        // Resolve defective copy.
+        try reloaded.resolveDefectiveCopy(for: "a-def", requeue: false)
+        XCTAssertNil(reloaded.items["a-def"])
+    }
+
+    func testQueueAndLedgerRejectCorruptJSON() throws {
+        // Corrupt queue: duplicate orderedIDs.
+        let badOrder = #"{"items":{},"orderedIDs":["ghost"]}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(BatchQueueStateMachine.self, from: Data(badOrder.utf8)))
+
+        // Corrupt ledger: negative balance.
+        let badLedger = #"{"confirmedBytes":8,"pendingBytes":-4}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(SavingsLedger.self, from: Data(badLedger.utf8)))
     }
 
     func testSavingsLedgerMultiTBOverflowSafetyAndPersistence() throws {
         var ledger = SavingsLedger()
-        ledger.addPending(5_000_000_000_000) // 5 TB
+        ledger.addPending(5_000_000_000_000)
         ledger.addPending(-999)
         XCTAssertEqual(ledger.pendingBytes, 5_000_000_000_000)
         XCTAssertEqual(
@@ -312,7 +358,6 @@ final class VerifierQueueLedgerTests: XCTestCase {
         ledger.discardPending(1_000_000_000_000)
         XCTAssertEqual(ledger.pendingBytes, 2_000_000_000_000)
 
-        // Saturation test near Int64.max (multi-exabyte boundary, never traps).
         ledger.addPending(Int64.max)
         XCTAssertEqual(ledger.pendingBytes, Int64.max)
         XCTAssertEqual(ledger.totalPotentialBytes, Int64.max)

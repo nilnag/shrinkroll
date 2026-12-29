@@ -37,6 +37,7 @@ public struct TriageItem: Sendable, Equatable, Identifiable, Codable {
 public struct SwipeTriageModel: Sendable, Equatable {
     private struct UndoEntry: Sendable, Equatable {
         let itemID: String
+        let monthKey: String
         let previousDecision: TriageDecision?
     }
 
@@ -48,7 +49,13 @@ public struct SwipeTriageModel: Sendable, Equatable {
         items: [TriageItem] = [],
         decisions: [String: TriageDecision] = [:]
     ) {
-        self.items = items
+        var seen: Set<String> = []
+        var deduplicated: [TriageItem] = []
+        deduplicated.reserveCapacity(items.count)
+        for item in items where seen.insert(item.id).inserted {
+            deduplicated.append(item)
+        }
+        self.items = deduplicated
         self.decisions = decisions
         self.undoStack = []
     }
@@ -93,6 +100,14 @@ public struct SwipeTriageModel: Sendable, Equatable {
     ) -> String {
         switch action {
         case .undo:
+            if let monthKey {
+                guard let index = undoStack.lastIndex(where: { $0.monthKey == monthKey }) else {
+                    return "Nothing to undo in this month."
+                }
+                let entry = undoStack.remove(at: index)
+                decisions[entry.itemID] = entry.previousDecision
+                return "Undid last action."
+            }
             guard let entry = undoStack.popLast() else {
                 return "Nothing to undo."
             }
@@ -102,16 +117,28 @@ public struct SwipeTriageModel: Sendable, Equatable {
         case .keep, .queueForRecentlyDeleted:
             let targetItem: TriageItem?
             if let itemID {
-                targetItem = items.first { $0.id == itemID }
+                guard let matched = items.first(where: { $0.id == itemID }) else {
+                    return "No photo selected."
+                }
+                if let monthKey, matched.monthKey != monthKey {
+                    return "Item is not in selected month."
+                }
+                targetItem = matched
             } else {
                 targetItem = currentItem(inMonth: monthKey)
             }
 
             guard let target = targetItem else {
-                return itemID == nil ? "No photos left to review." : "No photo selected."
+                return "No photos left to review."
             }
 
-            undoStack.append(UndoEntry(itemID: target.id, previousDecision: decisions[target.id]))
+            undoStack.append(
+                UndoEntry(
+                    itemID: target.id,
+                    monthKey: target.monthKey,
+                    previousDecision: decisions[target.id]
+                )
+            )
             let newDecision: TriageDecision = (action == .keep) ? .keep : .queueForRecentlyDeleted
             decisions[target.id] = newDecision
 

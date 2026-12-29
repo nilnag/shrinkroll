@@ -1,33 +1,67 @@
 import Foundation
 
+/// Persisted specification for a single compression job, capturing source metadata and verification rules.
+public struct CompressionJobSpec: Sendable, Equatable, Codable {
+    public let preset: CompressionPreset
+    public let codec: VideoCodec
+    public let source: SourceMediaDescriptor
+    public let expectation: EncodeExpectation
+
+    public var originalAssetID: String { source.assetID }
+    public var wasTrimmed: Bool { expectation.wasTrimmed }
+
+    public init(
+        preset: CompressionPreset,
+        codec: VideoCodec,
+        source: SourceMediaDescriptor,
+        expectation: EncodeExpectation
+    ) {
+        self.preset = preset
+        self.codec = codec
+        self.source = source
+        self.expectation = expectation
+    }
+}
+
 public enum QueueItemState: Sendable, Equatable, Codable {
     case idle
     case scanning
     case queued
     case encoding(progress: Double)
-    case savingToPhotos
+    case savingToPhotos(placeholderAssetID: String?)
     case verifyingSavedAsset(savedAssetID: String)
-    case readyForDeletePrompt(savedAssetID: String, originalAssetID: String, savedBytes: Int64, wasTrimmed: Bool)
+    case readyForDeletePrompt(receipt: VerifiedSaveReceipt)
     case completed(savedBytes: Int64, keptBoth: Bool)
     case saveFailed(reason: String)
     case verificationFailed(savedAssetID: String, reasons: [VerificationFailureReason])
     case deleteDeclined(savedAssetID: String)
     case interruptedForRestart
-    case interruptedBetweenSaveAndDelete(savedAssetID: String, originalAssetID: String, savedBytes: Int64, wasTrimmed: Bool)
+    case interruptedDuringSave(placeholderAssetID: String?)
+    case interruptedBetweenSaveAndDelete(
+        savedAssetID: String,
+        originalAssetID: String,
+        receipt: VerifiedSaveReceipt?
+    )
 }
 
 public struct QueueItemRecord: Sendable, Equatable, Codable, Identifiable {
     public let id: String
+    public var job: CompressionJobSpec
     public var state: QueueItemState
-    public var wasTrimmed: Bool
     public var updatedAt: Date
 
-    public init(id: String, state: QueueItemState, wasTrimmed: Bool, updatedAt: Date) {
+    public init(id: String, job: CompressionJobSpec, state: QueueItemState, updatedAt: Date) {
         self.id = id
+        self.job = job
         self.state = state
-        self.wasTrimmed = wasTrimmed
         self.updatedAt = updatedAt
     }
+}
+
+public enum EnqueueResult: Sendable, Equatable {
+    case enqueued
+    case reEnqueued
+    case ignoredAlreadyInFlight
 }
 
 public enum QueueTransitionError: Error, Sendable, Equatable {
@@ -41,35 +75,128 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
     public private(set) var items: [String: QueueItemRecord]
     public private(set) var orderedIDs: [String]
 
+    private enum CodingKeys: String, CodingKey {
+        case items
+        case orderedIDs
+    }
+
     public init(items: [String: QueueItemRecord] = [:], orderedIDs: [String] = []) {
-        self.items = items
-        self.orderedIDs = orderedIDs
+        var validItems: [String: QueueItemRecord] = [:]
+        validItems.reserveCapacity(items.count)
+        for (key, record) in items {
+            guard !key.isEmpty,
+                  key == record.id,
+                  record.job.originalAssetID == record.id,
+                  Self.isValidRecordState(record)
+            else {
+                continue
+            }
+            validItems[key] = record
+        }
+
+        var seen: Set<String> = []
+        var normalizedOrder: [String] = []
+        normalizedOrder.reserveCapacity(validItems.count)
+
+        for id in orderedIDs where validItems[id] != nil {
+            if seen.insert(id).inserted {
+                normalizedOrder.append(id)
+            }
+        }
+
+        let orphans = validItems.keys.filter { !seen.contains($0) }.sorted()
+        normalizedOrder.append(contentsOf: orphans)
+
+        self.items = validItems
+        self.orderedIDs = normalizedOrder
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedItems = try container.decode([String: QueueItemRecord].self, forKey: .items)
+        let decodedOrder = try container.decode([String].self, forKey: .orderedIDs)
+
+        for (key, record) in decodedItems {
+            guard !key.isEmpty,
+                  key == record.id,
+                  record.job.originalAssetID == record.id,
+                  Self.isValidRecordState(record)
+            else {
+                throw DecodingError.dataCorrupted(
+                    DecodingError.Context(
+                        codingPath: container.codingPath,
+                        debugDescription: "Invalid QueueItemRecord for key '\(key)'."
+                    )
+                )
+            }
+        }
+
+        var seen: Set<String> = []
+        seen.reserveCapacity(decodedOrder.count)
+        for id in decodedOrder {
+            guard seen.insert(id).inserted else {
+                throw DecodingError.dataCorrupted(
+                    DecodingError.Context(
+                        codingPath: container.codingPath,
+                        debugDescription: "Duplicate ID '\(id)' in orderedIDs."
+                    )
+                )
+            }
+            guard decodedItems[id] != nil else {
+                throw DecodingError.dataCorrupted(
+                    DecodingError.Context(
+                        codingPath: container.codingPath,
+                        debugDescription: "Ghost ID '\(id)' in orderedIDs missing from items."
+                    )
+                )
+            }
+        }
+
+        let orphans = decodedItems.keys.filter { !seen.contains($0) }.sorted()
+        self.items = decodedItems
+        self.orderedIDs = decodedOrder + orphans
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(items, forKey: .items)
+        try container.encode(orderedIDs, forKey: .orderedIDs)
     }
 
     public var orderedItems: [QueueItemRecord] {
         orderedIDs.compactMap { items[$0] }
     }
 
-    public mutating func enqueue(originalAssetID: String, wasTrimmed: Bool, now: Date = Date()) {
-        if let existing = items[originalAssetID] {
-            if case .idle = existing.state {
-                items[originalAssetID] = QueueItemRecord(
-                    id: originalAssetID,
-                    state: .queued,
-                    wasTrimmed: wasTrimmed,
-                    updatedAt: now
-                )
-            }
-            return
+    @discardableResult
+    public mutating func enqueue(job: CompressionJobSpec, now: Date = Date()) -> EnqueueResult {
+        let id = job.originalAssetID
+        guard !id.isEmpty else {
+            return .ignoredAlreadyInFlight
         }
 
-        orderedIDs.append(originalAssetID)
-        items[originalAssetID] = QueueItemRecord(
-            id: originalAssetID,
+        if let existing = items[id] {
+            switch existing.state {
+            case .idle, .completed, .deleteDeclined, .saveFailed:
+                items[id] = QueueItemRecord(
+                    id: id,
+                    job: job,
+                    state: .queued,
+                    updatedAt: now
+                )
+                return .reEnqueued
+            default:
+                return .ignoredAlreadyInFlight
+            }
+        }
+
+        orderedIDs.append(id)
+        items[id] = QueueItemRecord(
+            id: id,
+            job: job,
             state: .queued,
-            wasTrimmed: wasTrimmed,
             updatedAt: now
         )
+        return .enqueued
     }
 
     /// Transitions an item strictly along legal edges. Direct transitions to `readyForDeletePrompt` are always rejected.
@@ -82,57 +209,63 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
             throw QueueTransitionError.invalidTransition(from: .idle, action: "transition(missing:\(id))")
         }
 
-        let resolvedNextState = try validateTransition(from: record.state, to: nextState)
+        let resolvedNextState = try validateTransition(for: id, from: record.state, to: nextState)
         record.state = resolvedNextState
         record.updatedAt = now
         items[id] = record
     }
 
-    /// Applies a `PostSaveVerifier` outcome to advance an item into `readyForDeletePrompt` or `verificationFailed`.
-    public mutating func applyVerification(
+    /// Runs `PostSaveVerifier` directly against the persisted `CompressionJobSpec` and advances to
+    /// `readyForDeletePrompt(receipt:)` or `verificationFailed(savedAssetID:reasons:)`.
+    @discardableResult
+    public mutating func verifyAndAdvance(
         for id: String,
-        savedAssetID: String,
-        outcome: VerificationOutcome,
-        wasTrimmed: Bool,
+        saved: SavedAssetDescriptor?,
         now: Date = Date()
-    ) throws {
+    ) throws -> VerificationOutcome {
         guard var record = items[id] else {
-            throw QueueTransitionError.invalidTransition(from: .idle, action: "applyVerification(missing:\(id))")
+            throw QueueTransitionError.invalidTransition(from: .idle, action: "verifyAndAdvance(missing:\(id))")
         }
 
         let expectedSavedAssetID: String
         switch record.state {
         case let .verifyingSavedAsset(currentID):
             expectedSavedAssetID = currentID
-        case let .interruptedBetweenSaveAndDelete(currentID, _, _, _):
+        case let .interruptedBetweenSaveAndDelete(currentID, originalAssetID, _):
+            guard originalAssetID == id else {
+                throw QueueTransitionError.invalidTransition(
+                    from: record.state,
+                    action: "verifyAndAdvance(originalAssetIDMismatch)"
+                )
+            }
             expectedSavedAssetID = currentID
         default:
-            throw QueueTransitionError.invalidTransition(from: record.state, action: "applyVerification")
+            throw QueueTransitionError.invalidTransition(from: record.state, action: "verifyAndAdvance")
         }
 
-        guard savedAssetID == expectedSavedAssetID else {
+        if let saved, saved.assetID != expectedSavedAssetID {
             throw QueueTransitionError.invalidTransition(
                 from: record.state,
-                action: "applyVerification(savedAssetIDMismatch)"
+                action: "verifyAndAdvance(savedAssetIDMismatch)"
             )
         }
 
-        record.wasTrimmed = wasTrimmed
-        record.updatedAt = now
+        let outcome = PostSaveVerifier.verify(
+            source: record.job.source,
+            saved: saved,
+            expectation: record.job.expectation
+        )
 
+        record.updatedAt = now
         switch outcome {
-        case let .passed(savedBytes, _, _):
-            record.state = .readyForDeletePrompt(
-                savedAssetID: savedAssetID,
-                originalAssetID: id,
-                savedBytes: savedBytes,
-                wasTrimmed: wasTrimmed
-            )
+        case let .passed(receipt):
+            record.state = .readyForDeletePrompt(receipt: receipt)
         case let .failed(reasons):
-            record.state = .verificationFailed(savedAssetID: savedAssetID, reasons: reasons)
+            record.state = .verificationFailed(savedAssetID: expectedSavedAssetID, reasons: reasons)
         }
 
         items[id] = record
+        return outcome
     }
 
     public mutating func markDeleteAccepted(for id: String, now: Date = Date()) throws {
@@ -140,13 +273,28 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
             throw QueueTransitionError.invalidTransition(from: .idle, action: "markDeleteAccepted(missing:\(id))")
         }
 
-        guard case let .readyForDeletePrompt(_, _, savedBytes, _) = record.state else {
+        guard case let .readyForDeletePrompt(receipt) = record.state else {
             throw QueueTransitionError.invalidTransition(from: record.state, action: "markDeleteAccepted")
         }
 
-        record.state = .completed(savedBytes: savedBytes, keptBoth: false)
+        record.state = .completed(savedBytes: receipt.savedBytes, keptBoth: false)
         record.updatedAt = now
         items[id] = record
+    }
+
+    public mutating func markKeepBoth(for id: String, now: Date = Date()) throws {
+        guard var record = items[id] else {
+            throw QueueTransitionError.invalidTransition(from: .idle, action: "markKeepBoth(missing:\(id))")
+        }
+
+        switch record.state {
+        case .readyForDeletePrompt, .interruptedBetweenSaveAndDelete:
+            record.state = .completed(savedBytes: 0, keptBoth: true)
+            record.updatedAt = now
+            items[id] = record
+        default:
+            throw QueueTransitionError.invalidTransition(from: record.state, action: "markKeepBoth")
+        }
     }
 
     public mutating func markDeleteDeclined(for id: String, now: Date = Date()) throws {
@@ -154,11 +302,34 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
             throw QueueTransitionError.invalidTransition(from: .idle, action: "markDeleteDeclined(missing:\(id))")
         }
 
-        guard case let .readyForDeletePrompt(savedAssetID, _, _, _) = record.state else {
+        let savedAssetID: String
+        switch record.state {
+        case let .readyForDeletePrompt(receipt):
+            savedAssetID = receipt.savedAssetID
+        case let .interruptedBetweenSaveAndDelete(savedID, _, _):
+            savedAssetID = savedID
+        default:
             throw QueueTransitionError.invalidTransition(from: record.state, action: "markDeleteDeclined")
         }
 
         record.state = .deleteDeclined(savedAssetID: savedAssetID)
+        record.updatedAt = now
+        items[id] = record
+    }
+
+    public mutating func markOriginalAlreadyDeleted(for id: String, now: Date = Date()) throws {
+        guard var record = items[id] else {
+            throw QueueTransitionError.invalidTransition(
+                from: .idle,
+                action: "markOriginalAlreadyDeleted(missing:\(id))"
+            )
+        }
+
+        guard case let .interruptedBetweenSaveAndDelete(_, _, receipt) = record.state else {
+            throw QueueTransitionError.invalidTransition(from: record.state, action: "markOriginalAlreadyDeleted")
+        }
+
+        record.state = .completed(savedBytes: receipt?.savedBytes ?? 0, keptBoth: false)
         record.updatedAt = now
         items[id] = record
     }
@@ -178,6 +349,39 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         }
     }
 
+    public mutating func resolveDefectiveCopy(for id: String, requeue: Bool, now: Date = Date()) throws {
+        guard var record = items[id] else {
+            throw QueueTransitionError.invalidTransition(from: .idle, action: "resolveDefectiveCopy(missing:\(id))")
+        }
+
+        guard case .verificationFailed = record.state else {
+            throw QueueTransitionError.invalidTransition(from: record.state, action: "resolveDefectiveCopy")
+        }
+
+        if requeue {
+            record.state = .queued
+            record.updatedAt = now
+            items[id] = record
+        } else {
+            items.removeValue(forKey: id)
+            orderedIDs.removeAll { $0 == id }
+        }
+    }
+
+    public mutating func removeItem(for id: String) throws {
+        guard let record = items[id] else {
+            throw QueueTransitionError.invalidTransition(from: .idle, action: "removeItem(missing:\(id))")
+        }
+
+        switch record.state {
+        case .idle, .completed, .deleteDeclined, .saveFailed:
+            items.removeValue(forKey: id)
+            orderedIDs.removeAll { $0 == id }
+        default:
+            throw QueueTransitionError.invalidTransition(from: record.state, action: "removeItem")
+        }
+    }
+
     public mutating func restartInterrupted(for id: String, now: Date = Date()) throws {
         guard var record = items[id] else {
             throw QueueTransitionError.invalidTransition(from: .idle, action: "restartInterrupted(missing:\(id))")
@@ -192,7 +396,7 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         items[id] = record
     }
 
-    /// Recovers in-flight items after app termination without blindly re-encoding assets that may already be saved.
+    /// Idempotently recovers in-flight items after app termination without blindly re-encoding assets that may already be saved.
     @discardableResult
     public mutating func recoverOnLaunch(now: Date = Date()) -> [String] {
         var recoveredIDs: [String] = []
@@ -201,29 +405,33 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
             guard var record = items[id] else { continue }
 
             switch record.state {
-            case .encoding, .savingToPhotos:
+            case .encoding:
                 record.state = .interruptedForRestart
                 record.updatedAt = now
                 items[id] = record
                 recoveredIDs.append(id)
 
-            case let .readyForDeletePrompt(savedAssetID, originalAssetID, savedBytes, wasTrimmed):
+            case let .savingToPhotos(placeholder):
+                record.state = .interruptedDuringSave(placeholderAssetID: placeholder)
+                record.updatedAt = now
+                items[id] = record
+                recoveredIDs.append(id)
+
+            case let .verifyingSavedAsset(savedID):
                 record.state = .interruptedBetweenSaveAndDelete(
-                    savedAssetID: savedAssetID,
-                    originalAssetID: originalAssetID,
-                    savedBytes: savedBytes,
-                    wasTrimmed: wasTrimmed
+                    savedAssetID: savedID,
+                    originalAssetID: id,
+                    receipt: nil
                 )
                 record.updatedAt = now
                 items[id] = record
                 recoveredIDs.append(id)
 
-            case let .verifyingSavedAsset(savedAssetID):
+            case let .readyForDeletePrompt(receipt):
                 record.state = .interruptedBetweenSaveAndDelete(
-                    savedAssetID: savedAssetID,
+                    savedAssetID: receipt.savedAssetID,
                     originalAssetID: id,
-                    savedBytes: 0,
-                    wasTrimmed: record.wasTrimmed
+                    receipt: receipt
                 )
                 record.updatedAt = now
                 items[id] = record
@@ -237,21 +445,22 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         return recoveredIDs
     }
 
-    private func validateTransition(from current: QueueItemState, to next: QueueItemState) throws -> QueueItemState {
+    private func validateTransition(
+        for id: String,
+        from current: QueueItemState,
+        to next: QueueItemState
+    ) throws -> QueueItemState {
         switch (current, next) {
         case (.idle, .scanning),
              (.idle, .queued),
              (.scanning, .queued),
              (.scanning, .idle),
              (.queued, .saveFailed),
-             (.encoding, .savingToPhotos),
              (.encoding, .saveFailed),
              (.encoding, .interruptedForRestart),
-             (.savingToPhotos, .verifyingSavedAsset),
              (.savingToPhotos, .saveFailed),
-             (.savingToPhotos, .interruptedForRestart),
+             (.interruptedDuringSave, .interruptedForRestart),
              (.saveFailed, .queued),
-             (.verificationFailed, .queued),
              (.interruptedForRestart, .queued):
             return next
 
@@ -262,29 +471,90 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
             }
             return .encoding(progress: min(max(progress, 0.0), 1.0))
 
-        case let (.verifyingSavedAsset(savedAssetID), .interruptedBetweenSaveAndDelete(nextSavedID, _, _, _))
-            where savedAssetID == nextSavedID:
+        case let (.encoding, .savingToPhotos(placeholder)):
+            if let placeholder, placeholder.isEmpty {
+                throw QueueTransitionError.invalidTransition(from: current, action: "savingToPhotos(emptyPlaceholder)")
+            }
             return next
 
-        case let (.readyForDeletePrompt(savedAssetID, _, _, _), .interruptedBetweenSaveAndDelete(nextSavedID, _, _, _))
-            where savedAssetID == nextSavedID:
+        case (.savingToPhotos(placeholderAssetID: nil), .savingToPhotos(placeholderAssetID: let nextPlaceholder?)):
+            guard !nextPlaceholder.isEmpty else {
+                throw QueueTransitionError.invalidTransition(from: current, action: "savingToPhotos(emptyPlaceholder)")
+            }
+            return .savingToPhotos(placeholderAssetID: nextPlaceholder)
+
+        case (.savingToPhotos(let placeholder), .interruptedDuringSave(let nextPlaceholder))
+            where placeholder == nextPlaceholder:
             return next
 
-        case let (.interruptedBetweenSaveAndDelete(savedAssetID, _, _, _), .verifyingSavedAsset(nextSavedID))
-            where savedAssetID == nextSavedID:
+        case (.savingToPhotos, .verifyingSavedAsset(let savedAssetID)),
+             (.interruptedDuringSave, .verifyingSavedAsset(let savedAssetID)):
+            guard !savedAssetID.isEmpty, savedAssetID != id else {
+                throw QueueTransitionError.invalidTransition(
+                    from: current,
+                    action: "verifyingSavedAsset(invalidSavedAssetID)"
+                )
+            }
             return next
 
-        case let (.readyForDeletePrompt(_, _, savedBytes, _), .completed(nextSavedBytes, true))
-            where savedBytes == nextSavedBytes:
+        case (.verifyingSavedAsset(let savedAssetID), .interruptedBetweenSaveAndDelete(let nextSavedID, let nextOriginalID, nil))
+            where savedAssetID == nextSavedID && nextOriginalID == id:
+            return next
+
+        case (.readyForDeletePrompt(let receipt), .interruptedBetweenSaveAndDelete(let nextSavedID, let nextOriginalID, let nextReceipt))
+            where receipt.savedAssetID == nextSavedID && nextOriginalID == id && nextReceipt == receipt:
+            return next
+
+        case (.interruptedBetweenSaveAndDelete(let savedAssetID, let originalAssetID, _), .verifyingSavedAsset(let nextSavedID))
+            where savedAssetID == nextSavedID && originalAssetID == id:
             return next
 
         default:
             throw QueueTransitionError.invalidTransition(from: current, action: "transition(to:\(next))")
         }
     }
+
+    private static func isValidRecordState(_ record: QueueItemRecord) -> Bool {
+        switch record.state {
+        case .idle, .scanning, .queued, .saveFailed, .interruptedForRestart:
+            return true
+
+        case let .encoding(progress):
+            return progress.isFinite && (0.0...1.0).contains(progress)
+
+        case let .savingToPhotos(placeholder), let .interruptedDuringSave(placeholder):
+            return placeholder.map { !$0.isEmpty } ?? true
+
+        case let .verifyingSavedAsset(savedID),
+             let .verificationFailed(savedID, _),
+             let .deleteDeclined(savedID):
+            return !savedID.isEmpty && savedID != record.id
+
+        case let .readyForDeletePrompt(receipt):
+            return receipt.originalAssetID == record.id
+                && receipt.wasTrimmed == record.job.wasTrimmed
+
+        case let .completed(savedBytes, keptBoth):
+            return savedBytes >= 0 && (!keptBoth || savedBytes == 0)
+
+        case let .interruptedBetweenSaveAndDelete(savedAssetID, originalAssetID, receipt):
+            guard !savedAssetID.isEmpty,
+                  savedAssetID != record.id,
+                  originalAssetID == record.id
+            else {
+                return false
+            }
+            if let receipt {
+                return receipt.originalAssetID == record.id
+                    && receipt.savedAssetID == savedAssetID
+                    && receipt.wasTrimmed == record.job.wasTrimmed
+            }
+            return true
+        }
+    }
 }
 
-/// Atomic ISO-8601 JSON store for `BatchQueueStateMachine`.
+/// Atomic ISO-8601 JSON store for `BatchQueueStateMachine` preserving fractional-second timestamps.
 public struct QueuePersistenceStore: Sendable {
     public let fileURL: URL
 
@@ -298,8 +568,13 @@ public struct QueuePersistenceStore: Sendable {
             try FileManager.default.createDirectory(at: parentURL, withIntermediateDirectories: true)
 
             let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
             encoder.outputFormatting = [.sortedKeys]
+            encoder.dateEncodingStrategy = .custom { date, encoder in
+                let formatter = ISO8601DateFormatter()
+                formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                var container = encoder.singleValueContainer()
+                try container.encode(formatter.string(from: date))
+            }
 
             let data = try encoder.encode(machine)
             try data.write(to: fileURL, options: .atomic)
@@ -318,7 +593,27 @@ public struct QueuePersistenceStore: Sendable {
         do {
             let data = try Data(contentsOf: fileURL)
             let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
+            decoder.dateDecodingStrategy = .custom { decoder in
+                let container = try decoder.singleValueContainer()
+                let value = try container.decode(String.self)
+
+                let fractional = ISO8601DateFormatter()
+                fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                if let date = fractional.date(from: value) {
+                    return date
+                }
+
+                let standard = ISO8601DateFormatter()
+                standard.formatOptions = [.withInternetDateTime]
+                if let date = standard.date(from: value) {
+                    return date
+                }
+
+                throw DecodingError.dataCorruptedError(
+                    in: container,
+                    debugDescription: "Invalid ISO-8601 date string: \(value)"
+                )
+            }
             return try decoder.decode(BatchQueueStateMachine.self, from: data)
         } catch let error as QueueTransitionError {
             throw error

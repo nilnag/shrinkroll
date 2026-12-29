@@ -5,9 +5,36 @@ public struct SavingsLedger: Sendable, Equatable, Codable {
     public private(set) var pendingBytes: Int64
     public private(set) var confirmedBytes: Int64
 
+    private enum CodingKeys: String, CodingKey {
+        case pendingBytes
+        case confirmedBytes
+    }
+
     public init(pendingBytes: Int64 = 0, confirmedBytes: Int64 = 0) {
         self.pendingBytes = max(0, pendingBytes)
         self.confirmedBytes = max(0, confirmedBytes)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let pending = try container.decode(Int64.self, forKey: .pendingBytes)
+        let confirmed = try container.decode(Int64.self, forKey: .confirmedBytes)
+        guard pending >= 0, confirmed >= 0 else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: container.codingPath,
+                    debugDescription: "SavingsLedger byte counters cannot be negative (pendingBytes: \(pending), confirmedBytes: \(confirmed))."
+                )
+            )
+        }
+        self.pendingBytes = pending
+        self.confirmedBytes = confirmed
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(pendingBytes, forKey: .pendingBytes)
+        try container.encode(confirmedBytes, forKey: .confirmedBytes)
     }
 
     public var totalPotentialBytes: Int64 {

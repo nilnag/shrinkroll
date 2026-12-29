@@ -49,7 +49,7 @@ public enum MediaWarning: String, Sendable, Equatable, CaseIterable {
 
     public var title: String {
         switch self {
-        case .editedOriginalWillBeReplaced: return "Edited video"
+        case .editedOriginalWillBeReplaced: return "Edited media"
         case .rawPlusJpegPair: return "RAW+JPEG pair"
         case .multiTrackAudioMixdown: return "Multiple audio tracks"
         case .hdrToSDRConversion: return "HDR to SDR conversion"
@@ -61,11 +61,11 @@ public enum MediaWarning: String, Sendable, Equatable, CaseIterable {
     public var message: String {
         switch self {
         case .editedOriginalWillBeReplaced:
-            return "Compressing this item replaces its edited asset using the current rendered version."
+            return "Compressing bakes in your current edits and moves the unedited original (and edit history) to Recently Deleted if you choose to remove it."
         case .rawPlusJpegPair:
-            return "This item is paired with a RAW asset. Review before compressing."
+            return "This photo has a paired RAW original. Moving the original to Recently Deleted will discard the RAW file once Recently Deleted is emptied."
         case .multiTrackAudioMixdown:
-            return "Multiple audio tracks will be mixed down to a single track during compression."
+            return "Compression mixes multiple audio tracks down to a single stereo AAC track, dropping spatial or alternate audio tracks."
         case .hdrToSDRConversion:
             return "Encoding HDR video as H.264 converts it to standard dynamic range (SDR). Choose HEVC to keep HDR."
         case .inCloudRequiresDownload:
