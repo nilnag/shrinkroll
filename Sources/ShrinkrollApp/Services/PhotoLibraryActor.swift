@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreLocation
+import CoreMedia
 import Foundation
 import ImageIO
 import Network
@@ -10,6 +11,7 @@ import UIKit
 import UniformTypeIdentifiers
 
 public actor PhotoLibraryActor {
+    private var changeObservers: [UUID: LibraryObserver] = [:]
     public init() {}
 
     public func authorizationStatus() -> PhotoLibraryAuthState { Self.mapAuthStatus(PHPhotoLibrary.authorizationStatus(for: .readWrite)) }
@@ -21,38 +23,41 @@ public actor PhotoLibraryActor {
             let resumed = OSAllocatedUnfairLock(initialState: false)
             monitor.pathUpdateHandler = { path in
                 guard Self.claimOnce(resumed) else { return }
-                let status: CellularNetworkStatus = if path.status != .satisfied { .unknown }
-                    else if path.usesInterfaceType(.cellular) { .cellular }
-                    else { .wifiOrOther }
-                monitor.pathUpdateHandler = nil
-                monitor.cancel()
-                continuation.resume(returning: status)
+                let status: CellularNetworkStatus = path.status != .satisfied ? .unknown : (path.usesInterfaceType(.cellular) ? .cellular : .wifiOrOther)
+                monitor.pathUpdateHandler = nil; monitor.cancel(); continuation.resume(returning: status)
             }
             monitor.start(queue: DispatchQueue(label: "local.nilnag.shrinkroll.pathmonitor"))
+        }
+    }
+
+    public func cancelImageRequest(_ requestID: PHImageRequestID) {
+        if requestID != PHInvalidImageRequestID { PHImageManager.default().cancelImageRequest(requestID) }
+    }
+    public func libraryChangeStream() -> AsyncStream<Void> {
+        let observerID = UUID()
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let observer = LibraryObserver(continuation: continuation)
+            self.changeObservers[observerID] = observer
+            PHPhotoLibrary.shared().register(observer)
+            continuation.onTermination = { _ in Task { await self.unregisterChangeObserver(id: observerID) } }
         }
     }
 
     public func fetchVideos() async -> [VideoAssetItem] {
         let isOnCellular = await checkCellularStatus() == .cellular
         let albumIndex = Self.buildUserAlbumIndex(mediaType: .video)
-        let fetchResult = Self.fetchAssetsByCreationDate(mediaType: .video)
-
-        var assets: [PHAsset] = []
-        assets.reserveCapacity(fetchResult.count)
-        fetchResult.enumerateObjects { asset, _, _ in assets.append(asset) }
-
-        var items: [VideoAssetItem] = []
-        items.reserveCapacity(assets.count)
+        let assets = Self.collectAssets(mediaType: .video)
+        var items: [VideoAssetItem] = []; items.reserveCapacity(assets.count)
         for asset in assets {
             if Task.isCancelled { break }
             let resources = PHAssetResource.assetResources(for: asset)
             let probe = await Self.probeLocalVideo(asset: asset)
             let byteSize = Self.resourceByteSize(Self.preferredResource(from: resources, kind: .video))
                 ?? probe.localFileBytes.flatMap { $0 > 0 ? $0 : nil }
-            let subtypes = asset.mediaSubtypes
+            let sub = asset.mediaSubtypes
             let descriptor = MediaDescriptor(
-                isSlowMotion: subtypes.contains(.videoHighFrameRate), isCinematic: subtypes.contains(.videoCinematic),
-                isSpatialVideo: subtypes.contains(.spatialMedia), isLivePhoto: subtypes.contains(.photoLive),
+                isSlowMotion: sub.contains(.videoHighFrameRate), isCinematic: sub.contains(.videoCinematic),
+                isSpatialVideo: sub.contains(.spatialMedia), isLivePhoto: sub.contains(.photoLive),
                 representsBurst: asset.representsBurst, isHidden: asset.isHidden,
                 isEdited: resources.contains { $0.type == .adjustmentData || $0.type == .fullSizeVideo },
                 isRawPlusJpegPair: false, audioTrackCount: probe.audioTrackCount,
@@ -60,13 +65,12 @@ public actor PhotoLibraryActor {
             )
             items.append(VideoAssetItem(
                 id: asset.localIdentifier, creationDate: Self.sanitizeDate(asset.creationDate),
-                durationSeconds: asset.duration.isFinite ? max(0, asset.duration) : 0,
+                durationSeconds: probe.durationSeconds ?? (asset.duration.isFinite ? max(0, asset.duration) : 0),
                 pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight, knownByteSize: byteSize,
-                isInCloud: probe.isInCloud, isHDR: probe.isHDR,
-                audioTrackCount: probe.audioTrackCount, videoTrackCount: probe.videoTrackCount,
-                descriptor: descriptor, location: Self.sanitizeCoordinate(asset.location),
+                isInCloud: probe.isInCloud, isHDR: probe.isHDR, audioTrackCount: probe.audioTrackCount,
+                videoTrackCount: probe.videoTrackCount, descriptor: descriptor, location: Self.sanitizeCoordinate(asset.location),
                 caption: Self.readCaption(from: asset), isFavorite: asset.isFavorite,
-                userAlbumIDs: albumIndex[asset.localIdentifier] ?? []
+                userAlbumIDs: albumIndex[asset.localIdentifier] ?? [], hasVerifiedTrackCounts: probe.hasVerifiedTrackCounts
             ))
         }
         return items.sorted(by: Self.videoSortComparator)
@@ -75,39 +79,38 @@ public actor PhotoLibraryActor {
     public func fetchPhotos() async -> [PhotoAssetItem] {
         let isOnCellular = await checkCellularStatus() == .cellular
         let albumIndex = Self.buildUserAlbumIndex(mediaType: .image)
-        let fetchResult = Self.fetchAssetsByCreationDate(mediaType: .image)
+        let assets = Self.collectAssets(mediaType: .image)
         let calendar = Calendar(identifier: .gregorian)
-
-        var items: [PhotoAssetItem] = []
-        items.reserveCapacity(fetchResult.count)
-        fetchResult.enumerateObjects { asset, _, _ in
+        var items: [PhotoAssetItem] = []; items.reserveCapacity(assets.count)
+        for asset in assets {
+            if Task.isCancelled { break }
             let resources = PHAssetResource.assetResources(for: asset)
-            let subtypes = asset.mediaSubtypes
+            let resourceBytes = Self.resourceByteSize(Self.preferredResource(from: resources, kind: .photo))
+            let probe = await Self.probeLocalPhoto(asset: asset, resourceBytes: resourceBytes)
+            let sub = asset.mediaSubtypes
             let creationDate = Self.sanitizeDate(asset.creationDate)
             let descriptor = MediaDescriptor(
-                isSlowMotion: false, isCinematic: false,
-                isSpatialVideo: subtypes.contains(.spatialMedia), isLivePhoto: subtypes.contains(.photoLive),
-                representsBurst: asset.representsBurst, isHidden: asset.isHidden,
+                isSlowMotion: false, isCinematic: false, isSpatialVideo: sub.contains(.spatialMedia),
+                isLivePhoto: sub.contains(.photoLive), representsBurst: asset.representsBurst, isHidden: asset.isHidden,
                 isEdited: resources.contains { $0.type == .adjustmentData || $0.type == .fullSizePhoto },
-                isRawPlusJpegPair: Self.isRawPlusJpegPair(resources: resources),
-                audioTrackCount: 0, isHDR: subtypes.contains(.photoHDR),
-                isInCloud: false, isOnCellular: isOnCellular
+                isRawPlusJpegPair: Self.isRawPlusJpegPair(resources: resources), audioTrackCount: 0,
+                isHDR: sub.contains(.photoHDR), isInCloud: probe.isInCloud, isOnCellular: isOnCellular
             )
             items.append(PhotoAssetItem(
                 id: asset.localIdentifier, monthKey: Self.monthKey(for: creationDate, calendar: calendar),
                 creationDate: creationDate, pixelWidth: asset.pixelWidth, pixelHeight: asset.pixelHeight,
-                knownByteSize: Self.resourceByteSize(Self.preferredResource(from: resources, kind: .photo)),
-                isInCloud: false, isScreenshot: subtypes.contains(.photoScreenshot),
+                knownByteSize: probe.byteSize, isInCloud: probe.isInCloud, isScreenshot: sub.contains(.photoScreenshot),
                 descriptor: descriptor, location: Self.sanitizeCoordinate(asset.location),
                 caption: Self.readCaption(from: asset), isFavorite: asset.isFavorite,
-                userAlbumIDs: albumIndex[asset.localIdentifier] ?? []
+                userAlbumIDs: albumIndex[asset.localIdentifier] ?? [],
+                isRawPhoto: Self.containsRawResource(resources: resources)
             ))
         }
         return items
     }
 
     public func loadThumbnailPNGData(assetID: String, maxDimension: Int = 240) async -> Data? {
-        guard let asset = Self.fetchAsset(id: assetID) else { return nil }
+        guard !Task.isCancelled, let asset = Self.fetchAsset(id: assetID) else { return nil }
         let side = CGFloat(max(1, maxDimension))
         let options = PHImageRequestOptions()
         options.isNetworkAccessAllowed = false; options.deliveryMode = .highQualityFormat
@@ -124,312 +127,397 @@ public actor PhotoLibraryActor {
         }
     }
 
-    public func resolveLocalVideoURL(assetID: String, allowNetwork: Bool) async throws -> URL {
+    public func resolveLocalVideoURL(assetID: String, allowNetwork: Bool, onRequestID: (@Sendable (PHImageRequestID) -> Void)? = nil) async throws -> URL {
         guard let asset = Self.fetchAsset(id: assetID) else { throw ShrinkrollServiceError.assetNotFound }
-        let options = PHVideoRequestOptions()
-        options.version = .current; options.deliveryMode = .highQualityFormat; options.isNetworkAccessAllowed = allowNetwork
-        return try await withCheckedThrowingContinuation { continuation in
-            let resumed = OSAllocatedUnfairLock(initialState: false)
-            PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { avAsset, _, info in
-                guard Self.claimOnce(resumed) else { return }
-                if let urlAsset = avAsset as? AVURLAsset, urlAsset.url.isFileURL { continuation.resume(returning: urlAsset.url); return }
-                continuation.resume(throwing: Self.resolveMediaError(
-                    info: info, allowNetwork: allowNetwork, isMissing: avAsset == nil,
-                    fallback: "Could not resolve a local video file URL."
-                ))
+        return try await Self.runCancellableImageRequest(onRequestID: onRequestID) { finish in
+            let opts = PHVideoRequestOptions(); opts.version = .current; opts.deliveryMode = .highQualityFormat; opts.isNetworkAccessAllowed = allowNetwork
+            return PHImageManager.default().requestAVAsset(forVideo: asset, options: opts) { avAsset, _, info in
+                if (info?[PHImageCancelledKey] as? Bool) == true { finish(.failure(CancellationError())); return }
+                if let urlAsset = avAsset as? AVURLAsset, urlAsset.url.isFileURL { finish(.success(urlAsset.url)); return }
+                finish(.failure(Self.resolveMediaError(info: info, allowNetwork: allowNetwork, isMissing: avAsset == nil, fallback: "Could not resolve a local video file URL.")))
+            }
+        }
+    }
+    public func resolveLocalImageData(assetID: String, allowNetwork: Bool, onRequestID: (@Sendable (PHImageRequestID) -> Void)? = nil) async throws -> Data {
+        guard let asset = Self.fetchAsset(id: assetID) else { throw ShrinkrollServiceError.assetNotFound }
+        return try await Self.runCancellableImageRequest(onRequestID: onRequestID) { finish in
+            let opts = PHImageRequestOptions(); opts.version = .current; opts.deliveryMode = .highQualityFormat; opts.isNetworkAccessAllowed = allowNetwork; opts.isSynchronous = false
+            return PHImageManager.default().requestImageDataAndOrientation(for: asset, options: opts) { data, _, _, info in
+                if (info?[PHImageCancelledKey] as? Bool) == true { finish(.failure(CancellationError())); return }
+                if let data, !data.isEmpty { finish(.success(data)); return }
+                finish(.failure(Self.resolveMediaError(info: info, allowNetwork: allowNetwork, isMissing: data == nil || data?.isEmpty == true, fallback: "Could not load image data from Photos.")))
             }
         }
     }
 
-    public func resolveLocalImageData(assetID: String, allowNetwork: Bool) async throws -> Data {
-        guard let asset = Self.fetchAsset(id: assetID) else { throw ShrinkrollServiceError.assetNotFound }
-        let options = PHImageRequestOptions()
-        options.version = .current; options.deliveryMode = .highQualityFormat
-        options.isNetworkAccessAllowed = allowNetwork; options.isSynchronous = false
-        return try await withCheckedThrowingContinuation { continuation in
-            let resumed = OSAllocatedUnfairLock(initialState: false)
-            PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) { data, _, _, info in
-                guard Self.claimOnce(resumed) else { return }
-                if let data, !data.isEmpty { continuation.resume(returning: data); return }
-                continuation.resume(throwing: Self.resolveMediaError(
-                    info: info, allowNetwork: allowNetwork, isMissing: data == nil,
-                    fallback: "Could not load image data from Photos."
-                ))
-            }
+    public func probeResolvedVideo(url: URL, asset: VideoAssetItem) async throws -> VideoAssetItem {
+        try Task.checkCancellation()
+        guard let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init), fileSize > 0 else {
+            throw ShrinkrollServiceError.invalidMedia("Resolved video file size could not be read.")
         }
+        let probe = await Self.inspectLocalVideoURL(url)
+        guard probe.isPlayable, let duration = probe.durationSeconds, duration.isFinite, duration > 0, probe.videoTrackCount >= 1 else {
+            throw ShrinkrollServiceError.invalidMedia("Resolved video is unplayable or has invalid tracks or duration.")
+        }
+        var updatedDescriptor = asset.descriptor
+        updatedDescriptor.isInCloud = false; updatedDescriptor.isHDR = probe.isHDR; updatedDescriptor.audioTrackCount = probe.audioTrackCount
+        return VideoAssetItem(
+            id: asset.id, creationDate: asset.creationDate, durationSeconds: duration, pixelWidth: asset.pixelWidth,
+            pixelHeight: asset.pixelHeight, knownByteSize: fileSize, isInCloud: false, isHDR: probe.isHDR,
+            audioTrackCount: probe.audioTrackCount, videoTrackCount: probe.videoTrackCount, descriptor: updatedDescriptor,
+            location: asset.location, caption: asset.caption, isFavorite: asset.isFavorite,
+            userAlbumIDs: asset.userAlbumIDs, hasVerifiedTrackCounts: true
+        )
     }
 
-    public func saveToPhotos(
-        _ request: SaveToPhotosRequest,
-        onPlaceholderCreated: @escaping @Sendable (String) -> Void = { _ in }
-    ) async throws -> String {
-        let placeholderIDLock = OSAllocatedUnfairLock<String?>(initialState: nil)
-        let creationFailedLock = OSAllocatedUnfairLock<Bool>(initialState: false)
-
+    public func saveToPhotos(_ request: SaveToPhotosRequest, attemptID: UUID, originalAssetID: String, journal: PlaceholderJournalStore) async throws -> String {
+        do { try journal.preflightWritability() } catch { throw ShrinkrollServiceError.saveFailed("Save journal is not writable: \(error.localizedDescription)") }
+        let placeholderIDLock = OSAllocatedUnfairLock<String?>(initialState: nil), failureLock = OSAllocatedUnfairLock<String?>(initialState: nil), journalFailureLock = OSAllocatedUnfairLock<String?>(initialState: nil)
         do {
             try await PHPhotoLibrary.shared().performChanges {
-                let changeRequest: PHAssetChangeRequest? = switch request.kind {
-                case .video: PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: request.fileURL)
-                case .photo: PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: request.fileURL)
-                }
-                guard let changeRequest else { creationFailedLock.withLock { $0 = true }; return }
+                let changeRequest: PHAssetChangeRequest? = request.kind == .video
+                    ? PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: request.fileURL)
+                    : PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: request.fileURL)
+                guard let changeRequest else { failureLock.withLock { $0 = "Photos could not create an asset from the exported file." }; return }
                 if let creationDate = Self.sanitizeDate(request.creationDate) { changeRequest.creationDate = creationDate }
                 if request.preserveGPS {
-                    if let coord = request.location, coord.isValid {
-                        changeRequest.location = CLLocation(latitude: coord.latitude, longitude: coord.longitude)
-                    }
+                    if let coord = request.location, coord.isValid { changeRequest.location = CLLocation(latitude: coord.latitude, longitude: coord.longitude) }
                 } else { changeRequest.location = nil }
                 changeRequest.isFavorite = request.isFavorite
-                if #available(iOS 27, *), let caption = request.caption, !caption.isEmpty { changeRequest.caption = caption }
-                guard let placeholder = changeRequest.placeholderForCreatedAsset else { creationFailedLock.withLock { $0 = true }; return }
+                if #available(iOS 27, *) { changeRequest.caption = (request.caption?.isEmpty == false) ? request.caption : nil }
+                guard let placeholder = changeRequest.placeholderForCreatedAsset, !placeholder.localIdentifier.isEmpty else {
+                    failureLock.withLock { $0 = "Photos did not return an identifier for the saved asset." }; return
+                }
                 let localID = placeholder.localIdentifier
                 placeholderIDLock.withLock { $0 = localID }
-                onPlaceholderCreated(localID)
-
+                do { try journal.record(PendingSaveJournalEntry(attemptID: attemptID, originalAssetID: originalAssetID, placeholderAssetID: localID)) } catch {
+                    journalFailureLock.withLock { $0 = "Failed to persist save journal: \(error.localizedDescription)" }
+                }
                 if !request.userAlbumIDs.isEmpty {
-                    let collections = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: request.userAlbumIDs, options: nil)
-                    collections.enumerateObjects { collection, _, _ in
+                    PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: request.userAlbumIDs, options: nil).enumerateObjects { collection, _, _ in
                         guard collection.assetCollectionType == .album, collection.canPerform(.addContent) else { return }
                         PHAssetCollectionChangeRequest(for: collection)?.addAssets([placeholder] as NSArray)
                     }
                 }
             }
-        } catch {
-            throw ShrinkrollServiceError.saveFailed(error.localizedDescription)
+        } catch { throw ShrinkrollServiceError.saveFailed(error.localizedDescription) }
+        if let savedID = placeholderIDLock.withLock({ $0 }), !savedID.isEmpty {
+            _ = journalFailureLock.withLock { $0 }
+            return savedID
         }
-
-        if creationFailedLock.withLock({ $0 }) {
-            throw ShrinkrollServiceError.saveFailed("Photos could not create an asset from the exported file.")
+        if let failure = failureLock.withLock({ $0 }) {
+            throw ShrinkrollServiceError.saveFailed(failure)
         }
-        guard let savedID = placeholderIDLock.withLock({ $0 }), !savedID.isEmpty else {
-            throw ShrinkrollServiceError.saveFailed("Photos did not return an identifier for the saved asset.")
-        }
-        return savedID
+        throw ShrinkrollServiceError.saveFailed("Photos did not return an identifier for the saved asset.")
     }
 
-    public func fetchSavedAssetDescriptor(assetID: String, kind: MediaKind) async -> SavedAssetDescriptor? {
+    public func isOriginalUnchanged(originalID: String, expected: SourceMediaDescriptor) -> Bool {
+        guard let asset = Self.fetchAsset(id: originalID) else { return false }
+        let expectedMediaType: PHAssetMediaType = expected.kind == .video ? .video : .image
+        guard asset.mediaType == expectedMediaType else { return false }
+        let currentDate = Self.sanitizeDate(asset.creationDate)
+        switch (currentDate, expected.creationDate) {
+        case let (cur?, exp?):
+            if !cur.timeIntervalSince(exp).isFinite || abs(cur.timeIntervalSince(exp)) > 1.0 { return false }
+        case (nil, _?), (_?, nil):
+            return false
+        case (nil, nil):
+            break
+        }
+        if expected.kind == .video, let expectedDuration = expected.durationSeconds {
+            guard asset.duration.isFinite, abs(asset.duration - expectedDuration) <= 1.0 else { return false }
+        }
+        return true
+    }
+
+    public func fetchSavedAssetInspection(assetID: String, kind: MediaKind, expectedFavorite: Bool, expectedAlbumIDs: [String], expectedHDR: Bool) async -> SavedAssetInspection? {
         guard let asset = Self.fetchAsset(id: assetID) else { return nil }
         let resources = PHAssetResource.assetResources(for: asset)
         let resourceBytes = Self.resourceByteSize(Self.preferredResource(from: resources, kind: kind))
-        let creationDate = Self.sanitizeDate(asset.creationDate)
-        let location = Self.sanitizeCoordinate(asset.location)
-        let caption = Self.readCaption(from: asset)
-
+        let creationDate = Self.sanitizeDate(asset.creationDate), location = Self.sanitizeCoordinate(asset.location), caption = Self.readCaption(from: asset)
+        let favoriteMatched = (asset.isFavorite == expectedFavorite), albumsMatched = Self.matchesExpectedAlbums(asset: asset, expectedAlbumIDs: expectedAlbumIDs)
         switch kind {
         case .video:
-            let probe = await Self.probeLocalVideo(asset: asset)
-            return SavedAssetDescriptor(
-                assetID: asset.localIdentifier, existsLocally: !probe.isInCloud && probe.hasLocalAsset,
-                isPlayableOrDecodable: probe.isPlayable, outputBytes: resourceBytes ?? probe.localFileBytes ?? 0,
-                durationSeconds: probe.durationSeconds, videoTrackCount: probe.videoTrackCount,
-                playableAudioTrackCount: probe.playableAudioTrackCount,
-                creationDate: creationDate, location: location, caption: caption
+            let p = await Self.probeLocalVideo(asset: asset)
+            let desc = SavedAssetDescriptor(
+                assetID: asset.localIdentifier, existsLocally: !p.isInCloud && p.hasLocalAsset, isPlayableOrDecodable: p.hasLocalAsset && p.isPlayable,
+                outputBytes: resourceBytes ?? p.localFileBytes ?? 0, durationSeconds: p.durationSeconds, videoTrackCount: p.videoTrackCount,
+                playableAudioTrackCount: p.playableAudioTrackCount, creationDate: creationDate, location: location, caption: caption
             )
+            return SavedAssetInspection(descriptor: desc, favoriteMatched: favoriteMatched, albumsMatched: albumsMatched, colorPreserved: expectedHDR ? p.hasHDRTransfer : nil)
         case .photo:
-            let imageData = try? await resolveLocalImageData(assetID: assetID, allowNetwork: false)
-            return SavedAssetDescriptor(
-                assetID: asset.localIdentifier, existsLocally: imageData.map { !$0.isEmpty } ?? false,
-                isPlayableOrDecodable: imageData.map { Self.verifyDecodableImage(data: $0) } ?? false,
-                outputBytes: resourceBytes ?? imageData.map { Int64($0.count) } ?? 0,
-                durationSeconds: nil, videoTrackCount: 0, playableAudioTrackCount: 0,
+            let data = try? await resolveLocalImageData(assetID: assetID, allowNetwork: false)
+            let desc = SavedAssetDescriptor(
+                assetID: asset.localIdentifier, existsLocally: data.map { !$0.isEmpty } ?? false, isPlayableOrDecodable: data.map { Self.verifyStrictDecodablePhoto(data: $0) } ?? false,
+                outputBytes: resourceBytes ?? data.map { Int64($0.count) } ?? 0, durationSeconds: nil, videoTrackCount: 0, playableAudioTrackCount: 0,
                 creationDate: creationDate, location: location, caption: caption
             )
+            return SavedAssetInspection(descriptor: desc, favoriteMatched: favoriteMatched, albumsMatched: albumsMatched, colorPreserved: nil)
         }
     }
-
-    public func moveToRecentlyDeleted(assetIDs: [String]) async throws {
-        guard !assetIDs.isEmpty else { return }
-        do {
-            try await PHPhotoLibrary.shared().performChanges {
-                let assets = PHAsset.fetchAssets(withLocalIdentifiers: assetIDs, options: nil)
-                guard assets.count > 0 else { return }
-                PHAssetChangeRequest.deleteAssets(assets)
+    public func moveToRecentlyDeleted(assetIDs: [String], requiringSurvivingIDs: [String] = []) async throws {
+        var seen: Set<String> = []; let uniqueIDs = assetIDs.filter { !$0.isEmpty && seen.insert($0).inserted }
+        guard !uniqueIDs.isEmpty else { return }
+        var seenSurviving: Set<String> = []; let uniqueSurviving = requiringSurvivingIDs.filter { !$0.isEmpty && seenSurviving.insert($0).inserted }
+        if !uniqueSurviving.isEmpty && !seen.isDisjoint(with: seenSurviving) {
+            throw ShrinkrollServiceError.assetNotFoundOrChanged
+        }
+        try await Self.performVerifiedDelete {
+            if !uniqueSurviving.isEmpty {
+                let surviving = PHAsset.fetchAssets(withLocalIdentifiers: uniqueSurviving, options: nil)
+                guard surviving.count == uniqueSurviving.count else { return false }
             }
-        } catch {
-            throw ShrinkrollServiceError.saveFailed(error.localizedDescription)
+            let assets = PHAsset.fetchAssets(withLocalIdentifiers: uniqueIDs, options: nil)
+            guard assets.count == uniqueIDs.count else { return false }
+            PHAssetChangeRequest.deleteAssets(assets); return true
+        }
+    }
+    public func moveOriginalToRecentlyDeletedVerified(originalID: String, savedID: String) async throws {
+        guard !originalID.isEmpty, !savedID.isEmpty, savedID != originalID else { throw ShrinkrollServiceError.assetNotFoundOrChanged }
+        try await Self.performVerifiedDelete {
+            let savedFetch = PHAsset.fetchAssets(withLocalIdentifiers: [savedID], options: nil), originalFetch = PHAsset.fetchAssets(withLocalIdentifiers: [originalID], options: nil)
+            guard savedFetch.count == 1, originalFetch.count == 1, let s = savedFetch.firstObject, let o = originalFetch.firstObject, s.localIdentifier != o.localIdentifier else { return false }
+            PHAssetChangeRequest.deleteAssets([o] as NSArray); return true
+        }
+    }
+    public func moveDefectiveCopyToRecentlyDeleted(savedID: String, originalID: String) async throws {
+        guard !savedID.isEmpty, savedID != originalID else { throw ShrinkrollServiceError.assetNotFoundOrChanged }
+        try await Self.performVerifiedDelete {
+            guard let savedAsset = PHAsset.fetchAssets(withLocalIdentifiers: [savedID], options: nil).firstObject, savedAsset.localIdentifier != originalID else { return false }
+            PHAssetChangeRequest.deleteAssets([savedAsset] as NSArray); return true
         }
     }
 
     public static func sanitizeCoordinate(_ loc: CLLocation?) -> Coordinate2D? {
-        guard let loc else { return nil }
-        let coord = Coordinate2D(latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude)
-        return coord.isValid ? coord : nil
+        loc.flatMap { let c = Coordinate2D(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude); return c.isValid ? c : nil }
     }
+    public static func sanitizeDate(_ date: Date?) -> Date? { date.flatMap { $0.timeIntervalSinceReferenceDate.isFinite ? $0 : nil } }
 
-    public static func sanitizeDate(_ date: Date?) -> Date? {
-        guard let date, date.timeIntervalSinceReferenceDate.isFinite else { return nil }
-        return date
+    private final class LibraryObserver: NSObject, PHPhotoLibraryChangeObserver {
+        private let continuation: AsyncStream<Void>.Continuation
+        init(continuation: AsyncStream<Void>.Continuation) { self.continuation = continuation }
+        func photoLibraryDidChange(_ changeInstance: PHChange) { continuation.yield(()) }
     }
-
-    // MARK: - Private Helpers
-
+    private struct PendingImageRequest<Value: Sendable>: Sendable {
+        var requestID: PHImageRequestID = PHInvalidImageRequestID, continuation: CheckedContinuation<Value, Error>?, cancelled = false
+        mutating func takeContinuation() -> CheckedContinuation<Value, Error>? { defer { continuation = nil }; return continuation }
+    }
     private struct VideoProbeResult: Sendable {
-        let hasLocalAsset: Bool, isInCloud: Bool, isPlayable: Bool, isHDR: Bool
-        let durationSeconds: TimeInterval?, videoTrackCount: Int, audioTrackCount: Int
-        let playableAudioTrackCount: Int, localFileBytes: Int64?
+        let hasLocalAsset: Bool, isInCloud: Bool, isPlayable: Bool, isHDR: Bool, hasHDRTransfer: Bool, hasVerifiedTrackCounts: Bool
+        let durationSeconds: TimeInterval?, videoTrackCount: Int, audioTrackCount: Int, playableAudioTrackCount: Int, localFileBytes: Int64?
+        static func empty(inCloud: Bool = false, localBytes: Int64? = nil) -> VideoProbeResult {
+            VideoProbeResult(hasLocalAsset: false, isInCloud: inCloud, isPlayable: false, isHDR: false, hasHDRTransfer: false,
+                             hasVerifiedTrackCounts: false, durationSeconds: nil, videoTrackCount: 0, audioTrackCount: 0, playableAudioTrackCount: 0, localFileBytes: localBytes)
+        }
+    }
+    private func unregisterChangeObserver(id: UUID) {
+        if let observer = changeObservers.removeValue(forKey: id) { PHPhotoLibrary.shared().unregisterChangeObserver(observer) }
+    }
+    private nonisolated static func performVerifiedDelete(_ changes: @escaping @Sendable () -> Bool) async throws {
+        let missingLock = OSAllocatedUnfairLock(initialState: false)
+        do { try await PHPhotoLibrary.shared().performChanges { if !changes() { missingLock.withLock { $0 = true } } } }
+        catch { throw ShrinkrollServiceError.saveFailed(error.localizedDescription) }
+        if missingLock.withLock({ $0 }) { throw ShrinkrollServiceError.assetNotFoundOrChanged }
+    }
 
-        static func empty(hasLocal: Bool = false, inCloud: Bool = false, localBytes: Int64? = nil) -> VideoProbeResult {
-            VideoProbeResult(
-                hasLocalAsset: hasLocal, isInCloud: inCloud, isPlayable: false, isHDR: false,
-                durationSeconds: nil, videoTrackCount: 0, audioTrackCount: 0,
-                playableAudioTrackCount: 0, localFileBytes: localBytes
-            )
+    private nonisolated static func runCancellableImageRequest<T: Sendable>(
+        onRequestID: (@Sendable (PHImageRequestID) -> Void)?,
+        start: @Sendable (@escaping @Sendable (Result<T, Error>) -> Void) -> PHImageRequestID
+    ) async throws -> T {
+        try Task.checkCancellation()
+        let state = OSAllocatedUnfairLock(initialState: PendingImageRequest<T>())
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard state.withLock({ box -> Bool in if box.cancelled { return false }; box.continuation = continuation; return true }) else {
+                    continuation.resume(throwing: CancellationError()); return
+                }
+                let reqID = start { result in state.withLock({ $0.takeContinuation() })?.resume(with: result) }
+                let cancelAfter = state.withLock { box -> (Bool, CheckedContinuation<T, Error>?) in
+                    box.requestID = reqID; return box.cancelled ? (true, box.takeContinuation()) : (false, nil)
+                }
+                onRequestID?(reqID)
+                if cancelAfter.0 {
+                    if reqID != PHInvalidImageRequestID { PHImageManager.default().cancelImageRequest(reqID) }
+                    cancelAfter.1?.resume(throwing: CancellationError())
+                }
+            }
+        } onCancel: {
+            let (reqID, cont) = state.withLock { box -> (PHImageRequestID, CheckedContinuation<T, Error>?) in
+                box.cancelled = true; return (box.requestID, box.takeContinuation())
+            }
+            if reqID != PHInvalidImageRequestID { PHImageManager.default().cancelImageRequest(reqID) }
+            cont?.resume(throwing: CancellationError())
         }
     }
 
     private nonisolated static func claimOnce(_ lock: OSAllocatedUnfairLock<Bool>) -> Bool {
         lock.withLock { done in guard !done else { return false }; done = true; return true }
     }
-
-    private nonisolated static func resolveMediaError(
-        info: [AnyHashable: Any]?, allowNetwork: Bool, isMissing: Bool, fallback: String
-    ) -> ShrinkrollServiceError {
+    private nonisolated static func resolveMediaError(info: [AnyHashable: Any]?, allowNetwork: Bool, isMissing: Bool, fallback: String) -> ShrinkrollServiceError {
         let inCloud = (info?[PHImageResultIsInCloudKey] as? Bool) == true
         if !allowNetwork && (inCloud || isMissing) { return .inCloudRequiresDownload }
-        if let error = info?[PHImageErrorKey] as? Error { return .downloadFailed(error.localizedDescription) }
-        return .downloadFailed(fallback)
+        return .downloadFailed((info?[PHImageErrorKey] as? Error)?.localizedDescription ?? fallback)
     }
-
     private nonisolated static func probeLocalVideo(asset: PHAsset) async -> VideoProbeResult {
-        enum Lookup: Sendable { case fileURL(URL), nonURLAsset, inCloud, unavailable }
-        let options = PHVideoRequestOptions()
-        options.version = .current; options.deliveryMode = .highQualityFormat; options.isNetworkAccessAllowed = false
-
+        enum Lookup: Sendable { case fileURL(URL), inCloud, unavailable }
+        let options = PHVideoRequestOptions(); options.version = .current; options.deliveryMode = .highQualityFormat; options.isNetworkAccessAllowed = false
         let lookup: Lookup = await withCheckedContinuation { continuation in
             let resumed = OSAllocatedUnfairLock(initialState: false)
             PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { avAsset, _, info in
                 guard Self.claimOnce(resumed) else { return }
                 if let urlAsset = avAsset as? AVURLAsset, urlAsset.url.isFileURL { continuation.resume(returning: .fileURL(urlAsset.url)) }
-                else if avAsset != nil { continuation.resume(returning: .nonURLAsset) }
                 else if (info?[PHImageResultIsInCloudKey] as? Bool) == true { continuation.resume(returning: .inCloud) }
                 else { continuation.resume(returning: .unavailable) }
             }
         }
-
         switch lookup {
-        case .inCloud: return .empty(inCloud: true)
-        case .unavailable: return .empty()
-        case .nonURLAsset:
-            let dur = asset.duration.isFinite && asset.duration > 0 ? asset.duration : nil
-            return VideoProbeResult(
-                hasLocalAsset: true, isInCloud: false, isPlayable: true, isHDR: false,
-                durationSeconds: dur, videoTrackCount: 1, audioTrackCount: 0, playableAudioTrackCount: 0, localFileBytes: nil
-            )
-        case .fileURL(let url):
-            let localBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
-            let urlAsset = AVURLAsset(url: url)
-            guard let (isPlayable, duration, tracks) = try? await urlAsset.load(.isPlayable, .duration, .tracks) else {
-                return .empty(hasLocal: true, localBytes: localBytes)
-            }
-            let rawDuration = CMTimeGetSeconds(duration)
-            var videoCount = 0, audioCount = 0, playableAudioCount = 0, isHDR = false
-            for track in tracks {
-                if track.mediaType == .video {
-                    videoCount += 1
-                    if let chars = try? await track.load(.mediaCharacteristics), chars.contains(.containsHDRVideo) { isHDR = true }
-                } else if track.mediaType == .audio {
-                    audioCount += 1
-                    if (try? await track.load(.isPlayable)) == true { playableAudioCount += 1 }
-                }
-            }
-            return VideoProbeResult(
-                hasLocalAsset: true, isInCloud: false, isPlayable: isPlayable, isHDR: isHDR,
-                durationSeconds: (rawDuration.isFinite && rawDuration > 0) ? rawDuration : nil,
-                videoTrackCount: videoCount, audioTrackCount: audioCount,
-                playableAudioTrackCount: playableAudioCount, localFileBytes: localBytes
-            )
+        case .inCloud: return .empty(inCloud: true); case .unavailable: return .empty(); case .fileURL(let url): return await inspectLocalVideoURL(url)
         }
     }
 
+    private nonisolated static func inspectLocalVideoURL(_ url: URL) async -> VideoProbeResult {
+        let localBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+        let urlAsset = AVURLAsset(url: url)
+        guard let (isPlayable, duration, tracks) = try? await urlAsset.load(.isPlayable, .duration, .tracks) else { return .empty(localBytes: localBytes) }
+        let rawDuration = CMTimeGetSeconds(duration), validDuration = (rawDuration.isFinite && rawDuration > 0) ? rawDuration : nil
+        var videoCount = 0, audioCount = 0, playableAudioCount = 0, isHDR = false, hasHDRTransfer = false
+        for track in tracks {
+            if track.mediaType == .video {
+                videoCount += 1
+                if let chars = try? await track.load(.mediaCharacteristics), chars.contains(.containsHDRVideo) { isHDR = true }
+                if let descs = try? await track.load(.formatDescriptions), hasHDRColorFormat(descs) { isHDR = true; hasHDRTransfer = true }
+            } else if track.mediaType == .audio {
+                audioCount += 1
+                let playable = (try? await track.load(.isPlayable)) == true
+                let durSecs = (try? await track.load(.timeRange)).map { CMTimeGetSeconds($0.duration) } ?? 0
+                if playable && durSecs.isFinite && durSecs > 0 { playableAudioCount += 1 }
+            }
+        }
+        return VideoProbeResult(
+            hasLocalAsset: true, isInCloud: false, isPlayable: isPlayable, isHDR: isHDR, hasHDRTransfer: hasHDRTransfer,
+            hasVerifiedTrackCounts: videoCount >= 1 && validDuration != nil, durationSeconds: validDuration,
+            videoTrackCount: videoCount, audioTrackCount: audioCount, playableAudioTrackCount: playableAudioCount, localFileBytes: localBytes
+        )
+    }
+
+    private nonisolated static func hasHDRColorFormat(_ descriptions: [CMFormatDescription]) -> Bool {
+        for desc in descriptions {
+            if CMFormatDescriptionGetMediaSubType(desc) == kCMVideoCodecType_DolbyVisionHEVC { return true }
+            guard let ext = CMFormatDescriptionGetExtensions(desc) as? [CFString: Any],
+                  let transfer = ext[kCMFormatDescriptionExtension_TransferFunction] as? String else { continue }
+            if transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String)
+                || transfer == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String) { return true }
+        }
+        return false
+    }
+
+    private nonisolated static func probeLocalPhoto(asset: PHAsset, resourceBytes: Int64?) async -> (isInCloud: Bool, byteSize: Int64?) {
+        let editOpts = PHContentEditingInputRequestOptions(); editOpts.isNetworkAccessAllowed = false
+        if #available(iOS 27, *) { editOpts.skipsDisplaySizeImage = true }
+        enum EditProbe: Sendable { case local(Int64?), inCloud, fallback }
+        let editResult: EditProbe = await withCheckedContinuation { continuation in
+            let resumed = OSAllocatedUnfairLock(initialState: false)
+            asset.requestContentEditingInput(with: editOpts) { input, info in
+                guard Self.claimOnce(resumed) else { return }
+                if let url = input?.fullSizeImageURL {
+                    let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+                    continuation.resume(returning: .local(size.flatMap { $0 > 0 ? $0 : nil }))
+                } else if (info[PHContentEditingInputResultIsInCloudKey] as? Bool) == true { continuation.resume(returning: .inCloud) }
+                else { continuation.resume(returning: .fallback) }
+            }
+        }
+        if case .local(let urlBytes) = editResult { return (false, resourceBytes ?? urlBytes) }
+        if case .inCloud = editResult { return (true, resourceBytes) }
+        let imgOpts = PHImageRequestOptions()
+        imgOpts.version = .current; imgOpts.deliveryMode = .highQualityFormat; imgOpts.isNetworkAccessAllowed = false; imgOpts.isSynchronous = false
+        return await withCheckedContinuation { continuation in
+            let resumed = OSAllocatedUnfairLock(initialState: false)
+            PHImageManager.default().requestImageDataAndOrientation(for: asset, options: imgOpts) { data, _, _, info in
+                guard Self.claimOnce(resumed) else { return }
+                if let data, !data.isEmpty { continuation.resume(returning: (false, resourceBytes ?? Int64(data.count))) }
+                else if (info?[PHImageResultIsInCloudKey] as? Bool) == true { continuation.resume(returning: (true, resourceBytes)) }
+                else { continuation.resume(returning: (false, resourceBytes)) }
+            }
+        }
+    }
+
+    private nonisolated static func matchesExpectedAlbums(asset: PHAsset, expectedAlbumIDs: [String]) -> Bool {
+        let expected = Set(expectedAlbumIDs.filter { !$0.isEmpty }); guard !expected.isEmpty else { return true }
+        var actual: Set<String> = []
+        PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil).enumerateObjects { c, _, _ in actual.insert(c.localIdentifier) }
+        return expected.isSubset(of: actual)
+    }
+    private nonisolated static func verifyStrictDecodablePhoto(data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) == 1
+        else { return false }
+        guard let decoded = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
+              decoded.width > 0, decoded.height > 0
+        else { return false }
+        return CGImageSourceGetStatus(source) == .statusComplete
+            && CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
+    }
     private nonisolated static func mapAuthStatus(_ status: PHAuthorizationStatus) -> PhotoLibraryAuthState {
         switch status {
-        case .notDetermined: .notDetermined
-        case .authorized: .authorized
-        case .limited: .limited
-        case .denied: .denied
-        case .restricted: .restricted
-        @unknown default: .denied
+        case .notDetermined: .notDetermined; case .authorized: .authorized; case .limited: .limited
+        case .denied: .denied; case .restricted: .restricted; @unknown default: .denied
         }
     }
-
-    private nonisolated static func fetchAssetsByCreationDate(mediaType: PHAssetMediaType) -> PHFetchResult<PHAsset> {
-        let options = PHFetchOptions()
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        return PHAsset.fetchAssets(with: mediaType, options: options)
+    private nonisolated static func collectAssets(mediaType: PHAssetMediaType) -> [PHAsset] {
+        let options = PHFetchOptions(); options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        let result = PHAsset.fetchAssets(with: mediaType, options: options)
+        var assets: [PHAsset] = []; assets.reserveCapacity(result.count)
+        result.enumerateObjects { asset, _, _ in assets.append(asset) }; return assets
     }
-
     private nonisolated static func fetchAsset(id: String) -> PHAsset? {
         id.isEmpty ? nil : PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
     }
-
     private nonisolated static func preferredResource(from resources: [PHAssetResource], kind: MediaKind) -> PHAssetResource? {
-        switch kind {
-        case .video: resources.first { $0.type == .fullSizeVideo } ?? resources.first { $0.type == .video } ?? resources.first
-        case .photo: resources.first { $0.type == .fullSizePhoto } ?? resources.first { $0.type == .photo } ?? resources.first
+        kind == .video
+            ? (resources.first { $0.type == .fullSizeVideo } ?? resources.first { $0.type == .video } ?? resources.first)
+            : (resources.first { $0.type == .fullSizePhoto } ?? resources.first { $0.type == .photo } ?? resources.first)
+    }
+    private nonisolated static func resourceByteSize(_ resource: PHAssetResource?) -> Int64? {
+        if #available(iOS 27, *), let size = resource?.dataSize, size > 0 { return Int64(size) }; return nil
+    }
+    private nonisolated static func readCaption(from asset: PHAsset) -> String? {
+        if #available(iOS 27, *), let caption = asset.extendedMetadata.caption, !caption.isEmpty { return caption }; return nil
+    }
+    private nonisolated static func containsRawResource(resources: [PHAssetResource]) -> Bool {
+        resources.contains { r in
+            (r.type == .photo || r.type == .fullSizePhoto)
+                && (UTType(r.uniformTypeIdentifier)?.conforms(to: .rawImage) == true)
         }
     }
-
-    private nonisolated static func resourceByteSize(_ resource: PHAssetResource?) -> Int64? {
-        if #available(iOS 27, *), let size = resource?.dataSize, size > 0 { return Int64(size) }
-        return nil
-    }
-
-    private nonisolated static func readCaption(from asset: PHAsset) -> String? {
-        if #available(iOS 27, *), let caption = asset.extendedMetadata.caption, !caption.isEmpty { return caption }
-        return nil
-    }
-
     private nonisolated static func isRawPlusJpegPair(resources: [PHAssetResource]) -> Bool {
         if resources.contains(where: { $0.type == .alternatePhoto }) { return true }
         var hasRaw = false, hasNonRaw = false
-        for resource in resources where resource.type == .photo || resource.type == .fullSizePhoto {
-            if let ut = UTType(resource.uniformTypeIdentifier), ut.conforms(to: .rawImage) { hasRaw = true }
-            else { hasNonRaw = true }
+        for r in resources where r.type == .photo || r.type == .fullSizePhoto {
+            if let ut = UTType(r.uniformTypeIdentifier), ut.conforms(to: .rawImage) { hasRaw = true } else { hasNonRaw = true }
         }
         return hasRaw && hasNonRaw
     }
-
     private nonisolated static func buildUserAlbumIndex(mediaType: PHAssetMediaType) -> [String: [String]] {
         var index: [String: [String]] = [:]
         let albums = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: nil)
-        let fetchOptions = PHFetchOptions()
-        fetchOptions.predicate = NSPredicate(format: "mediaType == %d", mediaType.rawValue)
+        let fetchOptions = PHFetchOptions(); fetchOptions.predicate = NSPredicate(format: "mediaType == %d", mediaType.rawValue)
         albums.enumerateObjects { collection, _, _ in
             guard collection.canPerform(.addContent) else { return }
             let albumID = collection.localIdentifier
-            PHAsset.fetchAssets(in: collection, options: fetchOptions).enumerateObjects { asset, _, _ in
-                index[asset.localIdentifier, default: []].append(albumID)
-            }
+            PHAsset.fetchAssets(in: collection, options: fetchOptions).enumerateObjects { asset, _, _ in index[asset.localIdentifier, default: []].append(albumID) }
         }
         return index
     }
-
     private nonisolated static func monthKey(for date: Date?, calendar: Calendar) -> String {
         guard let date else { return "Unknown" }
         let c = calendar.dateComponents([.year, .month], from: date)
-        guard let y = c.year, let m = c.month else { return "Unknown" }
-        return String(format: "%04d-%02d", y, m)
+        return (c.year != nil && c.month != nil) ? String(format: "%04d-%02d", c.year!, c.month!) : "Unknown"
     }
-
-    private nonisolated static func verifyDecodableImage(data: Data) -> Bool {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else { return false }
-        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 64]
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary) != nil
-    }
-
     private nonisolated static func videoSortComparator(_ lhs: VideoAssetItem, _ rhs: VideoAssetItem) -> Bool {
-        func rank(_ item: VideoAssetItem) -> Int {
-            switch (item.isInCloud, item.knownByteSize != nil) {
-            case (false, true): 0
-            case (false, false): 1
-            case (true, true): 2
-            case (true, false): 3
-            }
-        }
+        func rank(_ i: VideoAssetItem) -> Int { (i.isInCloud ? 2 : 0) + (i.knownByteSize == nil ? 1 : 0) }
         let lRank = rank(lhs), rRank = rank(rhs)
         if lRank != rRank { return lRank < rRank }
         if let lSize = lhs.knownByteSize, let rSize = rhs.knownByteSize, lSize != rSize { return lSize > rSize }
-        if lhs.durationSeconds != rhs.durationSeconds { return lhs.durationSeconds > rhs.durationSeconds }
-        return lhs.id < rhs.id
+        return lhs.durationSeconds != rhs.durationSeconds ? lhs.durationSeconds > rhs.durationSeconds : lhs.id < rhs.id
     }
 }

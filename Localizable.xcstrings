@@ -1,425 +1,251 @@
 {
   "sourceLanguage": "en",
   "strings": {
-    "app.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Shrinkroll"
-          }
-        }
-      }
+    "Action Needed": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Action Needed" } } }
     },
-    "tab.videos": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Videos"
-          }
-        }
-      }
+    "Allow Photos Access": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Allow Photos Access" } } }
     },
-    "tab.photos": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Photos"
-          }
-        }
-      }
+    "Back to Verification": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Back to Verification" } } }
     },
-    "tab.settings": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Settings"
-          }
-        }
-      }
+    "Cancel": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Cancel" } } }
     },
-    "videos.auth.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compress Videos On Device"
-          }
-        }
-      }
+    "Cancelling…": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Cancelling…" } } }
     },
-    "videos.auth.description": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Shrinkroll works entirely on your iPhone or iPad. Your media never leaves your device."
-          }
-        }
-      }
+    "Check Photos & Reconcile": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Check Photos & Reconcile" } } }
     },
-    "videos.auth.allow": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Allow Photos Access"
-          }
-        }
-      }
+    "Clean & Compress Photos Locally": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Clean & Compress Photos Locally" } } }
     },
-    "videos.auth.openSettings": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Open Settings"
-          }
-        }
-      }
+    "Compare Original vs. Compressed": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Compare Original vs. Compressed" } } }
     },
-    "videos.limited.selectMore": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Select More Photos…"
-          }
-        }
-      }
+    "Compress Trimmed Clip": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Compress Trimmed Clip" } } }
     },
-    "videos.icloud.unknownSize": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In iCloud — size unknown"
-          }
-        }
-      }
+    "Compress Videos On Device": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Compress Videos On Device" } } }
     },
-    "videos.preset.label": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compression Preset"
-          }
-        }
-      }
+    "Compressing On Device": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Compressing On Device" } } }
     },
-    "videos.compress.action": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Compress"
-          }
-        }
-      }
+    "Compression Defaults": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Compression Defaults" } } }
     },
-    "videos.cancel.action": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Cancel"
-          }
-        }
-      }
+    "Compression Presets": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Compression Presets" } } }
     },
-    "videos.resume.action": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Resume Interrupted"
-          }
-        }
-      }
+    "Confirm Emptied Recently Deleted": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Confirm Emptied Recently Deleted" } } }
     },
-    "photos.segment.triage": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Triage"
-          }
-        }
-      }
+    "Confirmed": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Confirmed" } } }
     },
-    "photos.segment.similar": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Similar & Screenshots"
-          }
-        }
-      }
+    "Continue & Compress": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Continue & Compress" } } }
     },
-    "photos.segment.large": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Large Photos"
-          }
-        }
-      }
+    "Data Not Collected": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Data Not Collected" } } }
     },
-    "photos.triage.keep": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keep"
-          }
-        }
-      }
+    "Decide Later": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Decide Later" } } }
     },
-    "photos.triage.queue": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Queue for Recently Deleted"
-          }
-        }
-      }
+    "Default Codec": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Default Codec" } } }
     },
-    "photos.triage.undo": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Undo"
-          }
-        }
-      }
+    "Delete & Retry": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Delete & Retry" } } }
     },
-    "photos.triage.moveQueued": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move Queued to Recently Deleted"
-          }
-        }
-      }
+    "Delete Defective Copy": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Delete Defective Copy" } } }
     },
-    "photos.triage.safetyLabel": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Items move to Photos Recently Deleted (recoverable for 30 days)."
-          }
-        }
-      }
+    "Dismiss": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Dismiss" } } }
     },
-    "photos.similar.keeper": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keeper"
-          }
-        }
-      }
+    "Done": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Done" } } }
     },
-    "photos.similar.queueDuplicates": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Queue Duplicates"
-          }
-        }
-      }
+    "I Emptied Recently Deleted": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "I Emptied Recently Deleted" } } }
     },
-    "settings.savings.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Storage Savings"
-          }
-        }
-      }
+    "Interrupted Compression": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Interrupted Compression" } } }
     },
-    "settings.codec.label": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Default Video Codec"
-          }
-        }
-      }
+    "Interrupted Save Ready to Verify": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Interrupted Save Ready to Verify" } } }
     },
-    "settings.gps.label": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Preserve GPS / Location Metadata"
-          }
-        }
-      }
+    "Keep": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Keep" } } }
     },
-    "settings.gps.note": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Turn off to strip location coordinates before saving compressed copies for sharing."
-          }
-        }
-      }
+    "Keep Both": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Keep Both" } } }
     },
-    "settings.metadata.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Metadata Preservation"
-          }
-        }
-      }
+    "Keep Both (Recommended)": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Keep Both (Recommended)" } } }
     },
-    "settings.privacy.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Privacy & Open Source"
-          }
-        }
-      }
+    "Keeper": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Keeper" } } }
     },
-    "settings.privacy.dataCollected": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Data Not Collected"
-          }
-        }
-      }
+    "Large Photos": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Large Photos" } } }
     },
-    "settings.rate.label": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Rate on the App Store"
-          }
-        }
-      }
+    "Large Photos (Largest First)": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Large Photos (Largest First)" } } }
     },
-    "settings.moreApps.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "More Apps by Nil Nag"
-          }
-        }
-      }
+    "Limited Photos Access": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Limited Photos Access" } } }
     },
-    "sheet.confirm.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Review Before Compressing"
-          }
-        }
-      }
+    "Metadata Preservation": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Metadata Preservation" } } }
     },
-    "sheet.trim.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Clip Exceeds Preset Cap"
-          }
-        }
-      }
+    "More Apps by Nil Nag": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "More Apps by Nil Nag" } } }
     },
-    "sheet.preview.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Before & After Preview"
-          }
-        }
-      }
+    "Move Original to Recently Deleted": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Move Original to Recently Deleted" } } }
     },
-    "sheet.verify.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Verified Copy Saved"
-          }
-        }
-      }
+    "Open Settings": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Open Settings" } } }
     },
-    "sheet.verify.keepBoth": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keep Both"
-          }
-        }
-      }
+    "Original Already Removed": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Original Already Removed" } } }
     },
-    "sheet.verify.moveOriginal": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Move Original to Recently Deleted"
-          }
-        }
-      }
+    "Original Kept Safe": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Original Kept Safe" } } }
     },
-    "sheet.recovery.title": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Recover Interrupted Saves"
-          }
-        }
-      }
+    "Pending": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Pending" } } }
     },
-    "sheet.recovery.reverify": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Re-Verify & Review"
-          }
-        }
-      }
+    "Pending Decisions": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Pending Decisions" } } }
     },
-    "sheet.recovery.alreadyRemoved": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Original Already Removed"
-          }
-        }
-      }
+    "Pending until Recently Deleted is emptied": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Pending until Recently Deleted is emptied" } } }
+    },
+    "Photo Compression Details": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Photo Compression Details" } } }
+    },
+    "Photos": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Photos" } } }
+    },
+    "Photos Access Needed": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Photos Access Needed" } } }
+    },
+    "Post-Save Verification": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Post-Save Verification" } } }
+    },
+    "Preserve GPS / Location Metadata": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Preserve GPS / Location Metadata" } } }
+    },
+    "Privacy & Open Source": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Privacy & Open Source" } } }
+    },
+    "Privacy Policy": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Privacy Policy" } } }
+    },
+    "Queue": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Queue" } } }
+    },
+    "Queue Selected": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Queue Selected" } } }
+    },
+    "Rate on the App Store": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Rate on the App Store" } } }
+    },
+    "Re-Verify & Review": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Re-Verify & Review" } } }
+    },
+    "Recently Deleted Notice": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Recently Deleted Notice" } } }
+    },
+    "Recover Saved Items": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Recover Saved Items" } } }
+    },
+    "Resume": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Resume" } } }
+    },
+    "Retry From Start": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Retry From Start" } } }
+    },
+    "Review & Recover": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Review & Recover" } } }
+    },
+    "Review Before Compressing": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Review Before Compressing" } } }
+    },
+    "Review Defective Copy": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Review Defective Copy" } } }
+    },
+    "Review Pending": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Review Pending" } } }
+    },
+    "Review Verified Copy": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Review Verified Copy" } } }
+    },
+    "Scan": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Scan" } } }
+    },
+    "Screenshots": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Screenshots" } } }
+    },
+    "Select": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Select" } } }
+    },
+    "Select More Photos…": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Select More Photos…" } } }
+    },
+    "Settings": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Settings" } } }
+    },
+    "Settings & Trust": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Settings & Trust" } } }
+    },
+    "Shrink": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Shrink" } } }
+    },
+    "Shrinkroll": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Shrinkroll" } } }
+    },
+    "Similar & Screenshots": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Similar & Screenshots" } } }
+    },
+    "Similar Photo Groups": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Similar Photo Groups" } } }
+    },
+    "Size unavailable": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Size unavailable" } } }
+    },
+    "Storage Savings": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Storage Savings" } } }
+    },
+    "Support Documentation": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Support Documentation" } } }
+    },
+    "Switch to Balanced 1080p Instead": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Switch to Balanced 1080p Instead" } } }
+    },
+    "Triage": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Triage" } } }
+    },
+    "Trim to Fit Cap": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Trim to Fit Cap" } } }
+    },
+    "Undo": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Undo" } } }
+    },
+    "Verification Failed": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Verification Failed" } } }
+    },
+    "Videos": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Videos" } } }
+    },
+    "Videos (Largest First)": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Videos (Largest First)" } } }
     }
   },
   "version": "1.0"

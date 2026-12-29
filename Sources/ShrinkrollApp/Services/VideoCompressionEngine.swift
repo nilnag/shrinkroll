@@ -13,19 +13,18 @@ public actor VideoCompressionEngine {
     public init() {}
 
     public func cancelCurrent() {
+        cancelFlag?.withLock { $0 = true }; activeTask?.cancel(); activeTask = nil; cancelFlag = nil
+    }
+
+    public func cancelCurrentAndWait() async {
         cancelFlag?.withLock { $0 = true }
-        activeTask?.cancel()
-        activeTask = nil
-        cancelFlag = nil
+        let taskToAwait = activeTask; taskToAwait?.cancel(); activeTask = nil; cancelFlag = nil
+        if let taskToAwait { await taskToAwait.value }
     }
 
     public func compressVideo(
-        sourceURL: URL,
-        preset: CompressionPreset,
-        codec: VideoCodec,
-        sourceBytes: Int64,
-        trimRange: TrimRange?,
-        preserveGPS: Bool
+        sourceURL: URL, preset: CompressionPreset, codec: VideoCodec,
+        sourceBytes: Int64, trimRange: TrimRange?, preserveGPS: Bool
     ) -> AsyncStream<CompressionProgressEvent> {
         cancelCurrent()
         let localCancelFlag = OSAllocatedUnfairLock(initialState: false)
@@ -52,7 +51,9 @@ public actor VideoCompressionEngine {
 
     private struct SourceInspection: Sendable {
         let durationSeconds: TimeInterval, naturalWidth: Double, naturalHeight: Double
-        let transform: CGAffineTransform, hasAudio: Bool, isHDR: Bool, hdrColorSpec: HDRColorSpec?
+        let transform: CGAffineTransform, audioTrackCount: Int
+        let estimatedVideoBitrateBps: Int?, isHDR: Bool, hdrColorSpec: HDRColorSpec?
+        var hasAudio: Bool { audioTrackCount > 0 }
     }
 
     private struct EncodeConfig: Sendable {
@@ -65,24 +66,17 @@ public actor VideoCompressionEngine {
     // MARK: - Pipeline Execution
 
     private nonisolated static func executePipeline(
-        sourceURL: URL,
-        preset: CompressionPreset,
-        codec: VideoCodec,
-        sourceBytes: Int64,
-        trimRange: TrimRange?,
-        preserveGPS: Bool,
+        sourceURL: URL, preset: CompressionPreset, codec: VideoCodec,
+        sourceBytes: Int64, trimRange: TrimRange?, preserveGPS: Bool,
         cancelFlag: OSAllocatedUnfairLock<Bool>,
         continuation: AsyncStream<CompressionProgressEvent>.Continuation
     ) async {
         defer { continuation.finish() }
         if isCancelled(cancelFlag) { continuation.yield(.cancelled); return }
 
-        if trimRange == nil,
-           let targetCap = preset.targetCapBytes,
-           BitrateCalculator.isAlreadyWithinCap(sourceBytes: sourceBytes, targetCapBytes: targetCap)
-        {
-            continuation.yield(.alreadyWithinCap)
-            return
+        if trimRange == nil, let targetCap = preset.targetCapBytes,
+           BitrateCalculator.isAlreadyWithinCap(sourceBytes: sourceBytes, targetCapBytes: targetCap) {
+            continuation.yield(.alreadyWithinCap); return
         }
 
         let inspection: SourceInspection
@@ -90,58 +84,52 @@ public actor VideoCompressionEngine {
         catch is CancellationError { continuation.yield(.cancelled); return }
         catch { continuation.yield(.failed(error.localizedDescription)); return }
 
-        let startSeconds: TimeInterval
-        let effectiveDuration: TimeInterval
+        let startSeconds: TimeInterval, effectiveDuration: TimeInterval
         if let trimRange {
             let clampedEnd = min(trimRange.endSeconds, inspection.durationSeconds)
             guard clampedEnd > trimRange.startSeconds else {
-                continuation.yield(.failed("Selected trim range is outside the video duration."))
-                return
+                continuation.yield(.failed("Selected trim range is outside the video duration.")); return
             }
-            startSeconds = trimRange.startSeconds
-            effectiveDuration = clampedEnd - trimRange.startSeconds
-        } else {
-            startSeconds = 0
-            effectiveDuration = inspection.durationSeconds
-        }
+            startSeconds = trimRange.startSeconds; effectiveDuration = clampedEnd - trimRange.startSeconds
+        } else { startSeconds = 0; effectiveDuration = inspection.durationSeconds }
 
         let profile = preset.encodeProfile(for: codec)
-        var currentVideoBitrate: Int
-        let audioBitrate: Int
-        let estimatedOutputBytes: Int64
+        var currentVideoBitrate: Int; let audioBitrate: Int; let estimatedOutputBytes: Int64
 
         if let targetCapBytes = preset.targetCapBytes {
             switch BitrateCalculator.calculate(
-                durationSeconds: effectiveDuration,
-                targetCapBytes: targetCapBytes,
-                hasAudio: inspection.hasAudio,
-                sourceBytes: trimRange == nil ? sourceBytes : nil
+                durationSeconds: effectiveDuration, targetCapBytes: targetCapBytes,
+                hasAudio: inspection.hasAudio, sourceBytes: trimRange == nil ? sourceBytes : nil
             ) {
             case .cannotFit(let maxDuration, _):
-                continuation.yield(.failed("Clip is too long for \(DecimalByteFormatter.format(targetCapBytes)). Trim to \(Int(maxDuration))s or shorter."))
-                return
+                continuation.yield(.failed("Clip is too long for \(DecimalByteFormatter.format(targetCapBytes)). Trim to \(Int(maxDuration))s or shorter.")); return
             case .fit(let videoBps, let audioBps, let estBytes):
                 currentVideoBitrate = videoBps; audioBitrate = audioBps; estimatedOutputBytes = estBytes
             }
         } else {
-            currentVideoBitrate = profile.defaultVideoBitrateBps ?? (codec == .hevc ? 4_500_000 : 7_500_000)
+            let profileVideoBps = profile.defaultVideoBitrateBps ?? (codec == .hevc ? 4_500_000 : 7_500_000)
             audioBitrate = inspection.hasAudio ? profile.defaultAudioBitrateBps : 0
+            let fallbackSourceBps: Int = {
+                guard sourceBytes > 0, inspection.durationSeconds > 0 else { return 0 }
+                let rawVideo = max(0, (Double(sourceBytes) * 8.0 / inspection.durationSeconds) - Double(audioBitrate))
+                return rawVideo.isFinite ? Int(min(rawVideo, Double(Int.max / 2))) : 0
+            }()
+            let sourceAvgVideoBps = inspection.estimatedVideoBitrateBps ?? fallbackSourceBps
+            currentVideoBitrate = sourceAvgVideoBps > 0
+                ? min(profileVideoBps, max(BitrateCalculator.minimumVideoBitrateBps, Int(Double(sourceAvgVideoBps) * 0.85)))
+                : profileVideoBps
             let rawEst = ceil((Double(currentVideoBitrate + audioBitrate) * effectiveDuration) / 8.0)
             estimatedOutputBytes = (rawEst.isFinite && rawEst > 0 && rawEst < Double(Int64.max)) ? Int64(rawEst) : max(sourceBytes, 1)
         }
 
         if case .insufficient(let required, let available, _) = FreeSpaceGuard.evaluate(
-            availableBytes: availableTemporaryStorageBytes(),
-            estimatedOutputBytes: estimatedOutputBytes
+            availableBytes: availableTemporaryStorageBytes(), estimatedOutputBytes: estimatedOutputBytes
         ) {
-            continuation.yield(.insufficientSpace(requiredBytes: required, availableBytes: available))
-            return
+            continuation.yield(.insufficientSpace(requiredBytes: required, availableBytes: available)); return
         }
 
         let (outWidth, outHeight) = computeOutputDimensions(
-            naturalWidth: inspection.naturalWidth,
-            naturalHeight: inspection.naturalHeight,
-            maxLongEdge: profile.maxLongEdgePixels
+            naturalWidth: inspection.naturalWidth, naturalHeight: inspection.naturalHeight, maxLongEdge: profile.maxLongEdgePixels
         )
         let preserveHDR = inspection.isHDR && codec == .hevc
         let fileType: AVFileType = preserveHDR ? .mov : .mp4
@@ -153,7 +141,6 @@ public actor VideoCompressionEngine {
             let outputURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("shrinkroll-video-\(UUID().uuidString)")
                 .appendingPathExtension(fileExtension)
-
             let config = EncodeConfig(
                 sourceURL: sourceURL, outputURL: outputURL, fileType: fileType, codec: codec,
                 width: outWidth, height: outHeight, videoBitrateBps: currentVideoBitrate, audioBitrateBps: audioBitrate,
@@ -169,42 +156,59 @@ public actor VideoCompressionEngine {
                 removeFileIfExists(outputURL); continuation.yield(.failed(error.localizedDescription)); return
             }
 
+            if isCancelled(cancelFlag) { removeFileIfExists(outputURL); continuation.yield(.cancelled); return }
+
             let actualBytes = fileSizeBytes(at: outputURL)
             if let targetCapBytes = preset.targetCapBytes {
                 switch BitrateCalculator.verifyEncodedSize(
-                    actualBytes: actualBytes,
-                    targetCapBytes: targetCapBytes,
-                    usedVideoBitrateBps: currentVideoBitrate,
-                    isRetry: isRetry
+                    actualBytes: actualBytes, targetCapBytes: targetCapBytes,
+                    usedVideoBitrateBps: currentVideoBitrate, isRetry: isRetry
                 ) {
                 case .compliant(let bytes, _):
-                    continuation.yield(.progress(1.0))
-                    continuation.yield(.finished(outputURL: outputURL, outputBytes: bytes, wasHDRPreserved: preserveHDR))
+                    await finalizeAndEmit(outputURL: outputURL, outputBytes: bytes, sourceBytes: sourceBytes,
+                                          preserveGPS: preserveGPS, cancelFlag: cancelFlag, continuation: continuation)
                     return
                 case .retryRecommended(let retryBps, _, _):
-                    removeFileIfExists(outputURL)
-                    isRetry = true
-                    currentVideoBitrate = retryBps
-                    continuation.yield(.retrying(newVideoBitrateBps: retryBps))
-                    continue
+                    removeFileIfExists(outputURL); isRetry = true; currentVideoBitrate = retryBps
+                    continuation.yield(.retrying(newVideoBitrateBps: retryBps)); continue
                 case .exceededCap(let overBytes, let capBytes):
-                    removeFileIfExists(outputURL)
-                    continuation.yield(.exceededCap(actualBytes: overBytes, targetCapBytes: capBytes))
-                    return
+                    removeFileIfExists(outputURL); continuation.yield(.exceededCap(actualBytes: overBytes, targetCapBytes: capBytes)); return
                 case .invalidOutput:
-                    removeFileIfExists(outputURL)
-                    continuation.yield(.failed("Encoded video output was empty."))
-                    return
-                }
-            } else {
-                guard actualBytes > 0 else {
                     removeFileIfExists(outputURL); continuation.yield(.failed("Encoded video output was empty.")); return
                 }
-                continuation.yield(.progress(1.0))
-                continuation.yield(.finished(outputURL: outputURL, outputBytes: actualBytes, wasHDRPreserved: preserveHDR))
+            } else {
+                await finalizeAndEmit(outputURL: outputURL, outputBytes: actualBytes, sourceBytes: sourceBytes,
+                                      preserveGPS: preserveGPS, cancelFlag: cancelFlag, continuation: continuation)
                 return
             }
         }
+    }
+
+    private nonisolated static func finalizeAndEmit(
+        outputURL: URL, outputBytes: Int64, sourceBytes: Int64, preserveGPS: Bool,
+        cancelFlag: OSAllocatedUnfairLock<Bool>, continuation: AsyncStream<CompressionProgressEvent>.Continuation
+    ) async {
+        guard outputBytes > 0 else {
+            removeFileIfExists(outputURL); continuation.yield(.failed("Encoded video output was empty.")); return
+        }
+        if sourceBytes > 0 && outputBytes >= sourceBytes {
+            removeFileIfExists(outputURL); continuation.yield(.notSmallerThanOriginal(actualBytes: outputBytes, sourceBytes: sourceBytes)); return
+        }
+        if !preserveGPS {
+            do {
+                if try await hasLocationMetadata(url: outputURL) {
+                    removeFileIfExists(outputURL)
+                    continuation.yield(.failed(ShrinkrollServiceError.metadataStripFailed("Location metadata remained in exported video.").localizedDescription)); return
+                }
+            } catch {
+                removeFileIfExists(outputURL)
+                continuation.yield(.failed(ShrinkrollServiceError.metadataStripFailed(error.localizedDescription).localizedDescription)); return
+            }
+        }
+        if isCancelled(cancelFlag) { removeFileIfExists(outputURL); continuation.yield(.cancelled); return }
+        let actualHDRPreserved = await inspectOutputHDR(url: outputURL)
+        continuation.yield(.progress(1.0))
+        continuation.yield(.finished(outputURL: outputURL, outputBytes: outputBytes, wasHDRPreserved: actualHDRPreserved))
     }
 
     // MARK: - AVAsset Inspection & Transcode
@@ -212,44 +216,66 @@ public actor VideoCompressionEngine {
     private nonisolated static func inspectSource(url: URL) async throws -> SourceInspection {
         let asset = AVURLAsset(url: url)
         let (duration, tracks) = try await asset.load(.duration, .tracks)
-        guard let videoTrack = tracks.first(where: { $0.mediaType == .video }) else {
-            throw ShrinkrollServiceError.encodeFailed("Source video contains no video track.")
+        let videoTracks = tracks.filter { $0.mediaType == .video }
+        guard videoTracks.count == 1, let videoTrack = videoTracks.first else {
+            throw ShrinkrollServiceError.encodeFailed(
+                videoTracks.isEmpty ? "Source video contains no video track." : "Videos with multiple video tracks are not supported."
+            )
         }
         let durationSeconds = CMTimeGetSeconds(duration)
         guard durationSeconds.isFinite, durationSeconds > 0 else {
             throw ShrinkrollServiceError.encodeFailed("Source video has an invalid duration.")
         }
-        let (naturalSize, transform, characteristics, formatDescriptions) = try await videoTrack.load(
-            .naturalSize, .preferredTransform, .mediaCharacteristics, .formatDescriptions
+        let (naturalSize, transform, characteristics, formatDescriptions, estRate) = try await videoTrack.load(
+            .naturalSize, .preferredTransform, .mediaCharacteristics, .formatDescriptions, .estimatedDataRate
         )
         let detectedSpec = detectHDRColorSpec(from: formatDescriptions)
-        let isHDR = characteristics.contains(.containsHDRVideo) || detectedSpec != nil
+        let isHDR = characteristics.contains(.containsHDRVideo) || detectedSpec != nil || hasDolbyVision(formatDescriptions)
+        let estBps: Int? = (estRate.isFinite && estRate > 0) ? Int(min(Double(estRate), Double(Int.max / 2))) : nil
         return SourceInspection(
-            durationSeconds: durationSeconds,
-            naturalWidth: abs(Double(naturalSize.width)),
-            naturalHeight: abs(Double(naturalSize.height)),
-            transform: transform,
-            hasAudio: tracks.contains { $0.mediaType == .audio },
-            isHDR: isHDR,
-            hdrColorSpec: detectedSpec
+            durationSeconds: durationSeconds, naturalWidth: abs(Double(naturalSize.width)),
+            naturalHeight: abs(Double(naturalSize.height)), transform: transform,
+            audioTrackCount: tracks.filter { $0.mediaType == .audio }.count,
+            estimatedVideoBitrateBps: estBps, isHDR: isHDR, hdrColorSpec: detectedSpec
         )
     }
 
+    private nonisolated static func selectPrimaryAudioTrack(from audioTracks: [AVAssetTrack]) async -> AVAssetTrack? {
+        var fallback: AVAssetTrack?
+        for track in audioTracks {
+            guard let (enabled, decodable, descs) = try? await track.load(.isEnabled, .isDecodable, .formatDescriptions),
+                  enabled, decodable else { continue }
+            if fallback == nil { fallback = track }
+            for desc in descs {
+                if let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee,
+                   asbd.mFormatID == kAudioFormatMPEG4AAC, asbd.mChannelsPerFrame >= 1, asbd.mChannelsPerFrame <= 2 {
+                    return track
+                }
+            }
+        }
+        return fallback
+    }
+
     private nonisolated static func runTranscode(
-        config: EncodeConfig,
-        cancelFlag: OSAllocatedUnfairLock<Bool>,
-        onProgress: @escaping @Sendable (Double) -> Void
+        config: EncodeConfig, cancelFlag: OSAllocatedUnfairLock<Bool>, onProgress: @escaping @Sendable (Double) -> Void
     ) async throws {
         let asset = AVURLAsset(url: config.sourceURL)
         let (tracks, sourceMetadata) = try await asset.load(.tracks, .metadata)
         let audioTracks = tracks.filter { $0.mediaType == .audio }
-        guard let videoTrack = tracks.first(where: { $0.mediaType == .video }) else {
-            throw ShrinkrollServiceError.encodeFailed("Source video track unavailable.")
+        let videoTracks = tracks.filter { $0.mediaType == .video }
+        guard videoTracks.count == 1, let videoTrack = videoTracks.first else {
+            throw ShrinkrollServiceError.encodeFailed(
+                videoTracks.isEmpty ? "Source video track unavailable." : "Videos with multiple video tracks are not supported."
+            )
         }
 
         let reader = try AVAssetReader(asset: asset)
         let startTime = CMTime(seconds: config.timeRangeStartSeconds, preferredTimescale: 600)
-        reader.timeRange = CMTimeRange(start: startTime, duration: CMTime(seconds: config.timeRangeDurationSeconds, preferredTimescale: 600))
+        let durationTime = CMTime(seconds: config.timeRangeDurationSeconds, preferredTimescale: 600)
+        guard CMTimeCompare(durationTime, .zero) > 0 else {
+            throw ShrinkrollServiceError.encodeFailed("Trim duration is too short.")
+        }
+        reader.timeRange = CMTimeRange(start: startTime, duration: durationTime)
 
         let pixelFormat: OSType = config.preserveHDR ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         let videoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat])
@@ -257,15 +283,20 @@ public actor VideoCompressionEngine {
         guard reader.canAdd(videoOutput) else { throw ShrinkrollServiceError.encodeFailed("Cannot configure video reader output.") }
         reader.add(videoOutput)
 
-        var audioOutput: AVAssetReaderAudioMixOutput?
-        if config.inspection.hasAudio, !audioTracks.isEmpty {
+        let expectsAudio = !audioTracks.isEmpty
+        var audioOutput: AVAssetReaderTrackOutput?
+        if expectsAudio {
+            guard let chosenAudio = await selectPrimaryAudioTrack(from: audioTracks) else {
+                throw ShrinkrollServiceError.encodeFailed("Source audio track is disabled or not decodable.")
+            }
             let pcmSettings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatLinearPCM, AVNumberOfChannelsKey: 2, AVSampleRateKey: 48_000,
                 AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false
             ]
-            let mixOutput = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: pcmSettings)
-            mixOutput.alwaysCopiesSampleData = false
-            if reader.canAdd(mixOutput) { reader.add(mixOutput); audioOutput = mixOutput }
+            let trackOutput = AVAssetReaderTrackOutput(track: chosenAudio, outputSettings: pcmSettings)
+            trackOutput.alwaysCopiesSampleData = false
+            guard reader.canAdd(trackOutput) else { throw ShrinkrollServiceError.encodeFailed("Cannot configure audio reader output.") }
+            reader.add(trackOutput); audioOutput = trackOutput
         }
 
         let writer = try AVAssetWriter(outputURL: config.outputURL, fileType: config.fileType)
@@ -273,32 +304,29 @@ public actor VideoCompressionEngine {
         writer.metadata = filteredMetadata(from: sourceMetadata, preserveGPS: config.preserveGPS)
 
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: buildVideoWriterSettings(config: config))
-        videoInput.expectsMediaDataInRealTime = false
-        videoInput.transform = config.inspection.transform
+        videoInput.expectsMediaDataInRealTime = false; videoInput.transform = config.inspection.transform
         guard writer.canAdd(videoInput) else { throw ShrinkrollServiceError.encodeFailed("Cannot configure video writer input.") }
         writer.add(videoInput)
 
         var audioInput: AVAssetWriterInput?
-        if audioOutput != nil {
+        if expectsAudio {
             let aacSettings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVNumberOfChannelsKey: 2, AVSampleRateKey: 48_000,
                 AVEncoderBitRateKey: max(BitrateCalculator.minimumAudioBitrateBps, config.audioBitrateBps)
             ]
             let input = AVAssetWriterInput(mediaType: .audio, outputSettings: aacSettings)
             input.expectsMediaDataInRealTime = false
-            if writer.canAdd(input) { writer.add(input); audioInput = input }
+            guard writer.canAdd(input) else { throw ShrinkrollServiceError.encodeFailed("Cannot configure audio writer input.") }
+            writer.add(input); audioInput = input
         }
 
-        guard reader.startReading() else {
-            throw ShrinkrollServiceError.encodeFailed(reader.error?.localizedDescription ?? "Failed starting video reader.")
-        }
+        guard reader.startReading() else { throw ShrinkrollServiceError.encodeFailed(reader.error?.localizedDescription ?? "Failed starting video reader.") }
         guard writer.startWriting() else {
-            reader.cancelReading()
-            throw ShrinkrollServiceError.encodeFailed(writer.error?.localizedDescription ?? "Failed starting video writer.")
+            reader.cancelReading(); throw ShrinkrollServiceError.encodeFailed(writer.error?.localizedDescription ?? "Failed starting video writer.")
         }
         writer.startSession(atSourceTime: startTime)
 
-        var videoDone = false, audioDone = (audioOutput == nil || audioInput == nil), lastReported = -1.0
+        var videoDone = false, audioDone = !expectsAudio, audioSamplesAppended = 0, lastReported = -1.0
         while !videoDone || !audioDone {
             if isCancelled(cancelFlag) { reader.cancelReading(); writer.cancelWriting(); throw CancellationError() }
             var didWork = false
@@ -322,36 +350,36 @@ public actor VideoCompressionEngine {
                         reader.cancelReading(); writer.cancelWriting()
                         throw ShrinkrollServiceError.encodeFailed(writer.error?.localizedDescription ?? "Failed appending audio sample.")
                     }
-                    didWork = true
+                    audioSamplesAppended += 1; didWork = true
                 } else { aIn.markAsFinished(); audioDone = true; didWork = true }
             }
             if !didWork {
-                if reader.status == .failed {
-                    writer.cancelWriting()
-                    throw ShrinkrollServiceError.encodeFailed(reader.error?.localizedDescription ?? "Video reader failed.")
+                if reader.status == .failed || reader.status == .cancelled {
+                    writer.cancelWriting(); throw ShrinkrollServiceError.encodeFailed(reader.error?.localizedDescription ?? "Video reader stopped unexpectedly.")
                 }
-                if writer.status == .failed {
-                    reader.cancelReading()
-                    throw ShrinkrollServiceError.encodeFailed(writer.error?.localizedDescription ?? "Video writer failed.")
+                if writer.status == .failed || writer.status == .cancelled {
+                    reader.cancelReading(); throw ShrinkrollServiceError.encodeFailed(writer.error?.localizedDescription ?? "Video writer stopped unexpectedly.")
                 }
-                try await Task.sleep(for: .milliseconds(2))
+                do { try await Task.sleep(for: .milliseconds(2)) }
+                catch { reader.cancelReading(); writer.cancelWriting(); throw CancellationError() }
             }
         }
 
-        if reader.status == .failed {
-            writer.cancelWriting()
-            throw ShrinkrollServiceError.encodeFailed(reader.error?.localizedDescription ?? "Video reader failed.")
+        if isCancelled(cancelFlag) { reader.cancelReading(); writer.cancelWriting(); throw CancellationError() }
+        guard reader.status == .completed else {
+            let reason = reader.error?.localizedDescription ?? "Video reader did not complete cleanly."
+            reader.cancelReading(); writer.cancelWriting(); throw ShrinkrollServiceError.encodeFailed(reason)
         }
-        await withCheckedContinuation { (finishCont: CheckedContinuation<Void, Never>) in
-            writer.finishWriting { finishCont.resume() }
+        if expectsAudio && audioSamplesAppended == 0 {
+            writer.cancelWriting(); throw ShrinkrollServiceError.encodeFailed("Source audio track produced zero output samples.")
         }
+
+        await withCheckedContinuation { (finishCont: CheckedContinuation<Void, Never>) in writer.finishWriting { finishCont.resume() } }
         if isCancelled(cancelFlag) { throw CancellationError() }
-        guard writer.status == .completed else {
-            throw ShrinkrollServiceError.encodeFailed(writer.error?.localizedDescription ?? "Video writer did not complete.")
-        }
+        guard writer.status == .completed else { throw ShrinkrollServiceError.encodeFailed(writer.error?.localizedDescription ?? "Video writer did not complete.") }
     }
 
-    // MARK: - Settings & Utilities
+    // MARK: - Settings, Metadata & Color Utilities
 
     private nonisolated static func buildVideoWriterSettings(config: EncodeConfig) -> [String: Any] {
         var compression: [String: Any] = [AVVideoAverageBitRateKey: max(BitrateCalculator.minimumVideoBitrateBps, config.videoBitrateBps)]
@@ -361,23 +389,19 @@ public actor VideoCompressionEngine {
             codecType = .hevc
             if config.preserveHDR { compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String }
         case .h264:
-            codecType = .h264
-            compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
+            codecType = .h264; compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
         }
-
         var settings: [String: Any] = [
             AVVideoCodecKey: codecType, AVVideoWidthKey: config.width, AVVideoHeightKey: config.height,
             AVVideoCompressionPropertiesKey: compression
         ]
         if config.preserveHDR {
             let spec = config.inspection.hdrColorSpec ?? HDRColorSpec(
-                primaries: AVVideoColorPrimaries_ITU_R_2020,
-                transferFunction: AVVideoTransferFunction_ITU_R_2100_HLG,
+                primaries: AVVideoColorPrimaries_ITU_R_2020, transferFunction: AVVideoTransferFunction_ITU_R_2100_HLG,
                 yCbCrMatrix: AVVideoYCbCrMatrix_ITU_R_2020
             )
             settings[AVVideoColorPropertiesKey] = [
-                AVVideoColorPrimariesKey: spec.primaries,
-                AVVideoTransferFunctionKey: spec.transferFunction,
+                AVVideoColorPrimariesKey: spec.primaries, AVVideoTransferFunctionKey: spec.transferFunction,
                 AVVideoYCbCrMatrixKey: spec.yCbCrMatrix
             ]
         } else if config.codec == .h264 {
@@ -391,36 +415,66 @@ public actor VideoCompressionEngine {
     }
 
     private nonisolated static func detectHDRColorSpec(from descriptions: [CMFormatDescription]) -> HDRColorSpec? {
-        guard let first = descriptions.first,
-              let ext = CMFormatDescriptionGetExtensions(first) as? [CFString: Any],
-              let transfer = ext[kCVImageBufferTransferFunctionKey] as? String
-        else { return nil }
-        let mappedTransfer: String
-        if transfer == (kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String) {
-            mappedTransfer = AVVideoTransferFunction_SMPTE_ST_2084_PQ
-        } else if transfer == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String) {
-            mappedTransfer = AVVideoTransferFunction_ITU_R_2100_HLG
-        } else {
-            return nil
+        for desc in descriptions {
+            guard let ext = CMFormatDescriptionGetExtensions(desc) as? [CFString: Any],
+                  let transfer = ext[kCMFormatDescriptionExtension_TransferFunction] as? String else { continue }
+            let mappedTransfer: String
+            if transfer == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String) {
+                mappedTransfer = AVVideoTransferFunction_SMPTE_ST_2084_PQ
+            } else if transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String) {
+                mappedTransfer = AVVideoTransferFunction_ITU_R_2100_HLG
+            } else { continue }
+            let primaries = (ext[kCMFormatDescriptionExtension_ColorPrimaries] as? String) == (kCVImageBufferColorPrimaries_P3_D65 as String)
+                ? AVVideoColorPrimaries_P3_D65 : AVVideoColorPrimaries_ITU_R_2020
+            let matrix = (ext[kCMFormatDescriptionExtension_YCbCrMatrix] as? String) == (kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String)
+                ? AVVideoYCbCrMatrix_ITU_R_709_2 : AVVideoYCbCrMatrix_ITU_R_2020
+            return HDRColorSpec(primaries: primaries, transferFunction: mappedTransfer, yCbCrMatrix: matrix)
         }
-        let primaries = (ext[kCVImageBufferColorPrimariesKey] as? String) == (kCVImageBufferColorPrimaries_P3_D65 as String)
-            ? AVVideoColorPrimaries_P3_D65 : AVVideoColorPrimaries_ITU_R_2020
-        let matrix = (ext[kCVImageBufferYCbCrMatrixKey] as? String) == (kCVImageBufferYCbCrMatrix_ITU_R_709_2 as String)
-            ? AVVideoYCbCrMatrix_ITU_R_709_2 : AVVideoYCbCrMatrix_ITU_R_2020
-        return HDRColorSpec(primaries: primaries, transferFunction: mappedTransfer, yCbCrMatrix: matrix)
+        return nil
+    }
+
+    private nonisolated static func hasDolbyVision(_ descriptions: [CMFormatDescription]) -> Bool {
+        descriptions.contains { CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_DolbyVisionHEVC }
+    }
+
+    private nonisolated static func inspectOutputHDR(url: URL) async -> Bool {
+        let asset = AVURLAsset(url: url)
+        guard let tracks = try? await asset.load(.tracks),
+              let videoTrack = tracks.first(where: { $0.mediaType == .video }),
+              let descs = try? await videoTrack.load(.formatDescriptions) else { return false }
+        return detectHDRColorSpec(from: descs) != nil || hasDolbyVision(descs)
     }
 
     private nonisolated static func filteredMetadata(from items: [AVMetadataItem], preserveGPS: Bool) -> [AVMetadataItem] {
-        items.filter { item in
-            if preserveGPS { return true }
-            if item.commonKey == .commonKeyLocation { return false }
-            if let id = item.identifier {
-                if id == .quickTimeMetadataLocationISO6709 || id == .quickTimeUserDataLocationISO6709 { return false }
-                let raw = id.rawValue.lowercased()
-                if raw.contains("location") || raw.contains("gps") || raw.contains("xyz") { return false }
-            }
-            return true
+        preserveGPS ? items : items.filter { $0.commonKey == .commonKeyCreationDate }
+    }
+
+    private nonisolated static func hasLocationMetadata(url: URL) async throws -> Bool {
+        let asset = AVURLAsset(url: url)
+        let (allItems, commonItems, formats, tracks) = try await asset.load(.metadata, .commonMetadata, .availableMetadataFormats, .tracks)
+        if allItems.contains(where: isLocationMetadataItem) || commonItems.contains(where: isLocationMetadataItem) { return true }
+        for format in formats {
+            if try await asset.loadMetadata(for: format).contains(where: isLocationMetadataItem) { return true }
         }
+        for track in tracks {
+            let (trackItems, trackCommon) = try await track.load(.metadata, .commonMetadata)
+            if trackItems.contains(where: isLocationMetadataItem) || trackCommon.contains(where: isLocationMetadataItem) { return true }
+        }
+        return false
+    }
+
+    private nonisolated static func isLocationMetadataItem(_ item: AVMetadataItem) -> Bool {
+        if item.commonKey == .commonKeyLocation { return true }
+        if let id = item.identifier {
+            if id == .commonIdentifierLocation || id == .quickTimeMetadataLocationISO6709 || id == .quickTimeUserDataLocationISO6709 { return true }
+            let raw = id.rawValue.lowercased()
+            if raw.contains("location") || raw.contains("gps") || raw.contains("xyz") { return true }
+        }
+        if let keyStr = item.key as? String {
+            let low = keyStr.lowercased()
+            if low.contains("location") || low.contains("gps") || low.contains("xyz") { return true }
+        }
+        return false
     }
 
     private nonisolated static func computeOutputDimensions(naturalWidth: Double, naturalHeight: Double, maxLongEdge: Int?) -> (Int, Int) {

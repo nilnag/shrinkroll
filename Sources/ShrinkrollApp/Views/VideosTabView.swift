@@ -5,6 +5,9 @@ struct VideosTabView: View {
     @Environment(AppViewModel.self) private var viewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @State private var isBatchSelecting = false
+    @State private var selectedVideoIDs: Set<String> = []
+
     var body: some View {
         NavigationStack {
             Group {
@@ -20,13 +23,24 @@ struct VideosTabView: View {
             .navigationTitle("Shrinkroll")
             .toolbar {
                 if viewModel.authState == .authorized || viewModel.authState == .limited {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            isBatchSelecting.toggle()
+                            if !isBatchSelecting { selectedVideoIDs.removeAll() }
+                        } label: {
+                            Text(isBatchSelecting ? "Done" : "Select")
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .disabled(viewModel.isEncoding)
+                    }
+
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             Task { await viewModel.reloadMediaLibrary() }
                         } label: {
                             Image(systemName: "arrow.clockwise")
+                                .frame(minWidth: 44, minHeight: 44)
                         }
-                        .frame(minWidth: 44, minHeight: 44)
                         .accessibilityLabel("Refresh video library")
                         .disabled(viewModel.isLoadingLibrary || viewModel.isEncoding)
                     }
@@ -40,7 +54,7 @@ struct VideosTabView: View {
             VStack(spacing: 20) {
                 Image(systemName: "film.stack")
                     .font(.system(size: 52))
-                    .foregroundStyle(ShrinkrollPalette.slate)
+                    .foregroundStyle(ShrinkrollPalette.slateAccent)
                     .padding(.top, 36)
                     .accessibilityHidden(true)
 
@@ -59,19 +73,25 @@ struct VideosTabView: View {
                 .padding(.horizontal)
 
                 if isDenied {
-                    Button("Open Settings") {
+                    Button {
                         viewModel.openSystemSettings()
+                    } label: {
+                        Text("Open Settings")
+                            .frame(minHeight: 44)
+                            .padding(.horizontal, 12)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(ShrinkrollPalette.slate)
-                    .frame(minHeight: 44)
+                    .tint(ShrinkrollPalette.slateButton)
                 } else {
-                    Button("Allow Photos Access") {
+                    Button {
                         Task { await viewModel.requestPhotosAccess() }
+                    } label: {
+                        Text("Allow Photos Access")
+                            .frame(minHeight: 44)
+                            .padding(.horizontal, 12)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(ShrinkrollPalette.slate)
-                    .frame(minHeight: 44)
+                    .tint(ShrinkrollPalette.slateButton)
                 }
             }
             .padding()
@@ -81,66 +101,44 @@ struct VideosTabView: View {
     private var authorizedContent: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                if viewModel.authState == .limited {
-                    CalmBannerView(
-                        systemImage: "photo.badge.plus",
-                        title: "Limited Photos Access",
-                        message: "Shrinkroll only sees the items you selected.",
-                        tint: ShrinkrollPalette.slate,
-                        actionTitle: "Select More Photos…",
-                        action: { viewModel.presentLimitedLibraryPicker() }
-                    )
-                }
-
-                if let notice = viewModel.lowPowerOrThermalNotice {
-                    CalmBannerView(
-                        systemImage: "thermometer.medium",
-                        title: "Paced Compression Active",
-                        message: notice,
-                        tint: ShrinkrollPalette.caution
-                    )
-                }
-
-                if !viewModel.recoveryItems.isEmpty {
-                    CalmBannerView(
-                        systemImage: "checkmark.shield",
-                        title: "Interrupted Save Ready to Verify",
-                        message: "\(viewModel.recoveryItems.count) item(s) finished saving before the app closed. Re-verify without re-encoding.",
-                        tint: ShrinkrollPalette.pine,
-                        actionTitle: "Review & Recover",
-                        action: { viewModel.activeSheet = .recovery }
-                    )
-                }
-
-                if !viewModel.interruptedRestartItems.isEmpty && !viewModel.isEncoding {
-                    CalmBannerView(
-                        systemImage: "arrow.clockwise.circle",
-                        title: "Interrupted Compression",
-                        message: "\(viewModel.interruptedRestartItems.count) video(s) paused when the app moved to the background.",
-                        tint: ShrinkrollPalette.slate,
-                        actionTitle: "Resume",
-                        action: { viewModel.resumeInterruptedItems() }
-                    )
-                }
-
-                if let errorMessage = viewModel.lastErrorMessage {
-                    CalmBannerView(
-                        systemImage: "exclamationmark.triangle",
-                        title: "Action Needed",
-                        message: errorMessage,
-                        tint: ShrinkrollPalette.caution,
-                        actionTitle: "Dismiss",
-                        action: { viewModel.lastErrorMessage = nil }
-                    )
-                }
+                CompressionStatusBannersView()
 
                 presetSelectorCard
 
-                if viewModel.isEncoding {
-                    encodingProgressCard
+                if isBatchSelecting {
+                    batchActionBar
                 }
 
-                videoListSection
+                HStack {
+                    Text("Videos (Largest First)")
+                        .font(.headline)
+                    Spacer()
+                    if viewModel.activeQueueCount > 0 {
+                        StatusBadgePill(
+                            text: "Queue: \(viewModel.activeQueueCount)",
+                            tint: ShrinkrollPalette.pineAccent
+                        )
+                    }
+                    Text("\(viewModel.sortedVideosLargestFirst.count)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+
+                if viewModel.isLoadingLibrary && viewModel.videos.isEmpty {
+                    ProgressView("Loading library…")
+                        .frame(maxWidth: .infinity, minHeight: 120)
+                } else if viewModel.sortedVideosLargestFirst.isEmpty {
+                    ContentUnavailableView(
+                        "No Videos Found",
+                        systemImage: "film",
+                        description: Text("Videos from your Photos library will appear here sorted largest first.")
+                    )
+                } else {
+                    ForEach(viewModel.sortedVideosLargestFirst) { video in
+                        videoRow(video)
+                    }
+                }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -148,13 +146,43 @@ struct VideosTabView: View {
         .background(Color(uiColor: .systemGroupedBackground))
     }
 
+    private var batchActionBar: some View {
+        HStack(spacing: 10) {
+            Text("\(selectedVideoIDs.count) selected")
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+            Spacer()
+            Button {
+                let ordered = viewModel.sortedVideosLargestFirst
+                    .map(\.id)
+                    .filter { selectedVideoIDs.contains($0) }
+                selectedVideoIDs.removeAll()
+                isBatchSelecting = false
+                viewModel.prepareBatchVideoCompression(ordered)
+            } label: {
+                Text("Queue Selected")
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(ShrinkrollPalette.pineButton)
+            .disabled(selectedVideoIDs.isEmpty || viewModel.isEncoding)
+        }
+        .padding(12)
+        .background(ShrinkrollPalette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(ShrinkrollPalette.border, lineWidth: 1)
+        )
+    }
+
     private var presetSelectorCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Compression Preset")
+                Text("Compression Presets")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                StatusBadgePill(text: viewModel.defaultCodec.displayName, tint: ShrinkrollPalette.slate)
+                StatusBadgePill(text: viewModel.defaultCodec.displayName, tint: ShrinkrollPalette.slateAccent)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -172,11 +200,11 @@ struct VideosTabView: View {
                         } label: {
                             Text(preset.displayName)
                                 .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelected ? Color.white : ShrinkrollPalette.slate)
+                                .foregroundStyle(isSelected ? Color.white : ShrinkrollPalette.slateAccent)
                                 .padding(.horizontal, 14)
                                 .frame(minHeight: 44)
                                 .background(
-                                    isSelected ? ShrinkrollPalette.slate : ShrinkrollPalette.slate.opacity(0.1),
+                                    isSelected ? ShrinkrollPalette.slateButton : ShrinkrollPalette.slateAccent.opacity(0.1),
                                     in: Capsule()
                                 )
                         }
@@ -198,76 +226,11 @@ struct VideosTabView: View {
         )
     }
 
-    private var encodingProgressCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("Compressing On Device", systemImage: "gearshape.2")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(ShrinkrollPalette.pine)
-                Spacer()
-                Text("\(Int((viewModel.activeProgress * 100).rounded()))%")
-                    .font(.subheadline.weight(.semibold))
-                    .monospacedDigit()
-            }
-
-            ProgressView(value: min(max(viewModel.activeProgress, 0), 1))
-                .tint(ShrinkrollPalette.pine)
-
-            if let status = viewModel.activeStatusMessage {
-                Text(status)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-
-            Button(role: .destructive) {
-                viewModel.cancelActiveEncode()
-            } label: {
-                Text("Cancel")
-                    .frame(maxWidth: .infinity, minHeight: 44)
-            }
-            .buttonStyle(.bordered)
-        }
-        .padding(14)
-        .background(ShrinkrollPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(ShrinkrollPalette.pine.opacity(0.35), lineWidth: 1)
-        )
-    }
-
-    private var videoListSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Videos (Largest First)")
-                    .font(.headline)
-                Spacer()
-                Text("\(viewModel.sortedVideosLargestFirst.count)")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-
-            if viewModel.isLoadingLibrary && viewModel.videos.isEmpty {
-                ProgressView("Loading library…")
-                    .frame(maxWidth: .infinity, minHeight: 120)
-            } else if viewModel.sortedVideosLargestFirst.isEmpty {
-                ContentUnavailableView(
-                    "No Videos Found",
-                    systemImage: "film",
-                    description: Text("Videos from your Photos library will appear here sorted largest first.")
-                )
-            } else {
-                ForEach(viewModel.sortedVideosLargestFirst) { video in
-                    videoRow(video)
-                }
-            }
-        }
-    }
-
     private func videoRow(_ video: VideoAssetItem) -> some View {
         let eligibility = viewModel.eligibility(for: video)
         let sizeText = video.knownByteSize.map { DecimalByteFormatter.format($0) }
-            ?? "In iCloud — size unknown"
+            ?? (video.isInCloud ? "In iCloud — size unknown" : "Size unavailable")
+        let isSelected = selectedVideoIDs.contains(video.id)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
@@ -285,12 +248,12 @@ struct VideosTabView: View {
 
                     HStack(spacing: 6) {
                         if video.isHDR {
-                            StatusBadgePill(text: "HDR", tint: ShrinkrollPalette.slate)
+                            StatusBadgePill(text: "HDR", tint: ShrinkrollPalette.slateAccent)
                         }
                         if let skip = eligibility.skipReasons.first {
-                            StatusBadgePill(text: skip.badgeText, tint: ShrinkrollPalette.caution)
+                            StatusBadgePill(text: skip.badgeText, tint: ShrinkrollPalette.cautionAccent)
                         } else if let warning = eligibility.warnings.first {
-                            StatusBadgePill(text: warning.title, tint: ShrinkrollPalette.caution)
+                            StatusBadgePill(text: warning.title, tint: ShrinkrollPalette.cautionAccent)
                         }
                     }
                 }
@@ -303,15 +266,31 @@ struct VideosTabView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if isBatchSelecting {
+                Button {
+                    if isSelected { selectedVideoIDs.remove(video.id) }
+                    else { selectedVideoIDs.insert(video.id) }
+                } label: {
+                    Label(
+                        isSelected ? "Selected for Batch" : "Select for Batch",
+                        systemImage: isSelected ? "checkmark.circle.fill" : "circle"
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .tint(isSelected ? ShrinkrollPalette.pineAccent : ShrinkrollPalette.slateAccent)
             } else {
                 Button {
                     viewModel.prepareVideoCompression(video)
                 } label: {
-                    Label("Compress with \(viewModel.selectedPreset.displayName)", systemImage: "arrow.down.right.and.arrow.up.left")
-                        .frame(maxWidth: .infinity, minHeight: 44)
+                    Label(
+                        "Compress with \(viewModel.selectedPreset.displayName)",
+                        systemImage: "arrow.down.right.and.arrow.up.left"
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(ShrinkrollPalette.pine)
+                .tint(ShrinkrollPalette.pineButton)
                 .disabled(viewModel.isEncoding)
             }
         }
@@ -319,7 +298,7 @@ struct VideosTabView: View {
         .background(ShrinkrollPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(ShrinkrollPalette.border, lineWidth: 1)
+                .strokeBorder(isSelected ? ShrinkrollPalette.pineAccent : ShrinkrollPalette.border, lineWidth: isSelected ? 1.5 : 1)
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel(videoAccessibilityLabel(video: video, sizeText: sizeText, eligibility: eligibility))

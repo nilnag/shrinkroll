@@ -8,6 +8,7 @@ struct PhotosTabView: View {
     @State private var selectedMonthKey: String?
     @State private var dragOffsetX: CGFloat = 0
     @State private var showDeleteQueuedConfirmation = false
+    @State private var pendingTriageDeleteIDs: [String] = []
 
     var body: some View {
         NavigationStack {
@@ -19,15 +20,33 @@ struct PhotosTabView: View {
                 }
             }
             .navigationTitle("Photos")
+            .toolbar {
+                if viewModel.authState == .authorized || viewModel.authState == .limited {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            Task { await viewModel.reloadMediaLibrary() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel("Refresh photo library")
+                        .disabled(viewModel.isLoadingLibrary || viewModel.isEncoding)
+                    }
+                }
+            }
             .confirmationDialog(
                 "Move Queued Photos to Recently Deleted?",
                 isPresented: $showDeleteQueuedConfirmation,
                 titleVisibility: .visible
             ) {
-                Button("Move \(viewModel.triageModel.queuedAssetIDs.count) Photo(s) to Recently Deleted", role: .destructive) {
-                    Task { await viewModel.commitQueuedTriageToRecentlyDeleted() }
+                Button("Move \(pendingTriageDeleteIDs.count) Photo(s) to Recently Deleted", role: .destructive) {
+                    let exact = pendingTriageDeleteIDs
+                    pendingTriageDeleteIDs = []
+                    Task { await viewModel.commitQueuedTriageToRecentlyDeleted(exactIDs: exact) }
                 }
-                Button("Cancel", role: .cancel) {}
+                Button("Cancel", role: .cancel) {
+                    pendingTriageDeleteIDs = []
+                }
             } message: {
                 Text(PostSaveVerifier.iCloudDeleteWarningMessage)
             }
@@ -38,7 +57,7 @@ struct PhotosTabView: View {
         VStack(spacing: 16) {
             Image(systemName: "photo.on.rectangle.angled")
                 .font(.system(size: 48))
-                .foregroundStyle(ShrinkrollPalette.slate)
+                .foregroundStyle(ShrinkrollPalette.slateAccent)
                 .accessibilityHidden(true)
             Text(isDenied ? "Photos Access Needed" : "Clean & Compress Photos Locally")
                 .font(.title3.weight(.semibold))
@@ -47,29 +66,24 @@ struct PhotosTabView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal)
-            Button(isDenied ? "Open Settings" : "Allow Photos Access") {
-                if isDenied { viewModel.openSystemSettings() } else { Task { await viewModel.requestPhotosAccess() } }
+            Button {
+                if isDenied { viewModel.openSystemSettings() }
+                else { Task { await viewModel.requestPhotosAccess() } }
+            } label: {
+                Text(isDenied ? "Open Settings" : "Allow Photos Access")
+                    .frame(minHeight: 44)
+                    .padding(.horizontal, 12)
             }
             .buttonStyle(.borderedProminent)
-            .tint(ShrinkrollPalette.slate)
-            .frame(minHeight: 44)
+            .tint(ShrinkrollPalette.slateButton)
         }
         .padding()
     }
 
     private func authorizedContent(bindable: Bindable<AppViewModel>) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if viewModel.authState == .limited {
-                    CalmBannerView(
-                        systemImage: "photo.badge.plus",
-                        title: "Limited Photos Access",
-                        message: "Only selected photos are visible to Shrinkroll.",
-                        tint: ShrinkrollPalette.slate,
-                        actionTitle: "Select More Photos…",
-                        action: { viewModel.presentLimitedLibraryPicker() }
-                    )
-                }
+            LazyVStack(alignment: .leading, spacing: 14) {
+                CompressionStatusBannersView()
 
                 Picker("Photo Tool", selection: bindable.selectedPhotosSegment) {
                     ForEach(PhotosSegment.allCases) { segment in
@@ -108,10 +122,13 @@ struct PhotosTabView: View {
                             Button { selectedMonthKey = month } label: {
                                 Text(formatMonthKey(month))
                                     .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                                    .foregroundStyle(isSelected ? Color.white : ShrinkrollPalette.slate)
+                                    .foregroundStyle(isSelected ? Color.white : ShrinkrollPalette.slateAccent)
                                     .padding(.horizontal, 14)
                                     .frame(minHeight: 44)
-                                    .background(isSelected ? ShrinkrollPalette.slate : ShrinkrollPalette.slate.opacity(0.1), in: Capsule())
+                                    .background(
+                                        isSelected ? ShrinkrollPalette.slateButton : ShrinkrollPalette.slateAccent.opacity(0.1),
+                                        in: Capsule()
+                                    )
                             }
                             .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                         }
@@ -136,7 +153,7 @@ struct PhotosTabView: View {
                     Label("Queue", systemImage: "trash").frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.bordered)
-                .tint(ShrinkrollPalette.caution)
+                .tint(ShrinkrollPalette.cautionAccent)
                 .disabled(current == nil)
                 .accessibilityLabel("Queue for Recently Deleted")
 
@@ -144,14 +161,14 @@ struct PhotosTabView: View {
                     Label("Undo", systemImage: "arrow.uturn.backward").frame(minWidth: 72, minHeight: 44)
                 }
                 .buttonStyle(.bordered)
-                .tint(ShrinkrollPalette.slate)
+                .tint(ShrinkrollPalette.slateAccent)
                 .accessibilityLabel("Undo last triage decision")
 
                 Button { viewModel.performTriage(.keep, inMonth: activeMonth) } label: {
                     Label("Keep", systemImage: "checkmark").frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(ShrinkrollPalette.pine)
+                .tint(ShrinkrollPalette.pineButton)
                 .disabled(current == nil)
                 .accessibilityLabel("Keep photo")
             }
@@ -162,18 +179,22 @@ struct PhotosTabView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             if queuedCount > 0 {
-                Button(role: .destructive) { showDeleteQueuedConfirmation = true } label: {
+                Button(role: .destructive) {
+                    pendingTriageDeleteIDs = viewModel.triageModel.queuedAssetIDs
+                    showDeleteQueuedConfirmation = true
+                } label: {
                     Label("Move \(queuedCount) Queued to Recently Deleted", systemImage: "trash.circle")
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(ShrinkrollPalette.caution)
+                .tint(ShrinkrollPalette.cautionButton)
             }
         }
     }
 
     private func triageCard(item: TriageItem, photo: PhotoAssetItem?, activeMonth: String?) -> some View {
-        let sizeText = item.byteSize.map { DecimalByteFormatter.format($0) } ?? "In iCloud — size unknown"
+        let sizeText = item.byteSize.map { DecimalByteFormatter.format($0) }
+            ?? (photo?.isInCloud == true ? "In iCloud — size unknown" : "Size unavailable")
         let remaining = viewModel.triageModel.remainingCount(inMonth: activeMonth)
 
         return VStack(alignment: .leading, spacing: 12) {
@@ -185,7 +206,7 @@ struct PhotosTabView: View {
                 )
                 .frame(maxWidth: .infinity)
                 if item.isScreenshot {
-                    StatusBadgePill(text: "Screenshot", tint: ShrinkrollPalette.slate).padding(10)
+                    StatusBadgePill(text: "Screenshot", tint: ShrinkrollPalette.slateAccent).padding(10)
                 }
             }
             HStack {
@@ -197,8 +218,8 @@ struct PhotosTabView: View {
                         .monospacedDigit()
                 }
                 Spacer()
-                if dragOffsetX <= -40 { StatusBadgePill(text: "Queue", tint: ShrinkrollPalette.caution) }
-                else if dragOffsetX >= 40 { StatusBadgePill(text: "Keep", tint: ShrinkrollPalette.pine) }
+                if dragOffsetX <= -40 { StatusBadgePill(text: "Queue", tint: ShrinkrollPalette.cautionAccent) }
+                else if dragOffsetX >= 40 { StatusBadgePill(text: "Keep", tint: ShrinkrollPalette.pineAccent) }
             }
         }
         .padding(14)
@@ -227,11 +248,12 @@ struct PhotosTabView: View {
                     if viewModel.isScanningSimilar {
                         ProgressView().frame(minWidth: 44, minHeight: 44)
                     } else {
-                        Label("Scan", systemImage: "sparkles.rectangle.stack").frame(minHeight: 44)
+                        Label("Scan", systemImage: "sparkles.rectangle.stack")
+                            .frame(minHeight: 44)
                     }
                 }
                 .buttonStyle(.bordered)
-                .tint(ShrinkrollPalette.slate)
+                .tint(ShrinkrollPalette.slateAccent)
                 .disabled(viewModel.isScanningSimilar)
             }
 
@@ -240,7 +262,7 @@ struct PhotosTabView: View {
                     systemImage: "square.stack.3d.up",
                     title: "On-Device Similarity Scan",
                     message: "Tap Scan to group near-identical photos locally using Apple Vision feature prints.",
-                    tint: ShrinkrollPalette.slate
+                    tint: ShrinkrollPalette.slateAccent
                 )
             } else {
                 ForEach(viewModel.similarGroups) { similarGroupCard($0) }
@@ -262,15 +284,19 @@ struct PhotosTabView: View {
                         AssetThumbnailView(assetID: shot.id, fallbackSymbol: "iphone", size: CGSize(width: 52, height: 52))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(viewModel.photoDisplayTitle(shot)).font(.subheadline.weight(.medium))
-                            Text(shot.knownByteSize.map { DecimalByteFormatter.format($0) } ?? "In iCloud — size unknown")
+                            Text(shot.knownByteSize.map { DecimalByteFormatter.format($0) } ?? (shot.isInCloud ? "In iCloud — size unknown" : "Size unavailable"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("Queue") { viewModel.performTriage(.queueForRecentlyDeleted, itemID: shot.id, inMonth: nil) }
-                            .buttonStyle(.bordered)
-                            .tint(ShrinkrollPalette.caution)
-                            .frame(minHeight: 44)
+                        Button {
+                            viewModel.performTriage(.queueForRecentlyDeleted, itemID: shot.id, inMonth: nil)
+                        } label: {
+                            Text("Queue")
+                                .frame(minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(ShrinkrollPalette.cautionAccent)
                     }
                     .padding(10)
                     .background(ShrinkrollPalette.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -285,7 +311,7 @@ struct PhotosTabView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                StatusBadgePill(text: "Keeper", tint: ShrinkrollPalette.pine)
+                StatusBadgePill(text: "Keeper", tint: ShrinkrollPalette.pineAccent)
                 Text("\(group.duplicateIDs.count) similar • ~\(DecimalByteFormatter.format(reclaimable))")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -305,7 +331,7 @@ struct PhotosTabView: View {
                             )
                             Text(isKeeper ? "Keeper" : (member.knownByteSize.map { DecimalByteFormatter.format($0) } ?? "iCloud"))
                                 .font(.caption2.weight(isKeeper ? .semibold : .regular))
-                                .foregroundStyle(isKeeper ? ShrinkrollPalette.pine : .secondary)
+                                .foregroundStyle(isKeeper ? ShrinkrollPalette.pineAccent : .secondary)
                         }
                     }
                 }
@@ -316,7 +342,7 @@ struct PhotosTabView: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.bordered)
-            .tint(ShrinkrollPalette.caution)
+            .tint(ShrinkrollPalette.cautionAccent)
         }
         .padding(12)
         .background(ShrinkrollPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -324,14 +350,18 @@ struct PhotosTabView: View {
     }
 
     private var largePhotosSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        LazyVStack(alignment: .leading, spacing: 10) {
             Text("Large Photos (Largest First)").font(.headline)
             if viewModel.largePhotosSorted.isEmpty {
-                ContentUnavailableView("No Photos Found", systemImage: "photo", description: Text("Large photos will appear here for on-device HEIC/JPEG compression."))
+                ContentUnavailableView(
+                    "No Photos Found",
+                    systemImage: "photo",
+                    description: Text("Large photos will appear here for on-device HEIC/JPEG compression.")
+                )
             } else {
                 ForEach(viewModel.largePhotosSorted.prefix(50)) { photo in
                     let eligibility = viewModel.eligibility(for: photo)
-                    let sizeText = photo.knownByteSize.map { DecimalByteFormatter.format($0) } ?? "In iCloud — size unknown"
+                    let sizeText = photo.knownByteSize.map { DecimalByteFormatter.format($0) } ?? (photo.isInCloud ? "In iCloud — size unknown" : "Size unavailable")
                     HStack(spacing: 12) {
                         AssetThumbnailView(assetID: photo.id, fallbackSymbol: "photo.fill")
                         VStack(alignment: .leading, spacing: 4) {
@@ -341,15 +371,20 @@ struct PhotosTabView: View {
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
                             if let badge = eligibility.primaryBadge {
-                                StatusBadgePill(text: badge, tint: ShrinkrollPalette.caution)
+                                StatusBadgePill(text: badge, tint: ShrinkrollPalette.cautionAccent)
                             }
                         }
                         Spacer()
-                        Button("Shrink") { viewModel.preparePhotoCompression(photo) }
-                            .buttonStyle(.borderedProminent)
-                            .tint(ShrinkrollPalette.pine)
-                            .frame(minHeight: 44)
-                            .disabled(!eligibility.canCompress || viewModel.isEncoding)
+                        Button {
+                            viewModel.preparePhotoCompression(photo)
+                        } label: {
+                            Text("Shrink")
+                                .frame(minHeight: 44)
+                                .padding(.horizontal, 6)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(ShrinkrollPalette.pineButton)
+                        .disabled(!eligibility.canCompress || viewModel.isEncoding)
                     }
                     .padding(12)
                     .background(ShrinkrollPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))

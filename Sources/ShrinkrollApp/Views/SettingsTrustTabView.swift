@@ -5,6 +5,8 @@ struct SettingsTrustTabView: View {
     @Environment(AppViewModel.self) private var viewModel
     @Environment(\.openURL) private var openURL
 
+    @State private var showConfirmEmptiedDialog = false
+
     private static let sourceURL = URL(string: "https://github.com/nilnag/shrinkroll")
     private static let privacyURL = URL(string: "https://nilnag.github.io/shrinkroll/privacy.html")
     private static let supportURL = URL(string: "https://nilnag.github.io/shrinkroll/support.html")
@@ -22,6 +24,18 @@ struct SettingsTrustTabView: View {
             }
             .listStyle(.insetGrouped)
             .navigationTitle("Settings & Trust")
+            .confirmationDialog(
+                "Mark Pending Savings as Confirmed?",
+                isPresented: $showConfirmEmptiedDialog,
+                titleVisibility: .visible
+            ) {
+                Button("Confirm Emptied Recently Deleted") {
+                    viewModel.confirmEmptiedRecentlyDeleted()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This moves \(DecimalByteFormatter.format(viewModel.ledger.pendingBytes)) from Pending to Confirmed after you empty Recently Deleted in Photos.")
+            }
         }
     }
 
@@ -32,12 +46,12 @@ struct SettingsTrustTabView: View {
                     savingsMetricCard(
                         title: "Pending",
                         value: DecimalByteFormatter.format(viewModel.ledger.pendingBytes),
-                        tint: ShrinkrollPalette.slate
+                        tint: ShrinkrollPalette.slateAccent
                     )
                     savingsMetricCard(
                         title: "Confirmed",
                         value: DecimalByteFormatter.format(viewModel.ledger.confirmedBytes),
-                        tint: ShrinkrollPalette.pine
+                        tint: ShrinkrollPalette.pineAccent
                     )
                 }
 
@@ -48,6 +62,16 @@ struct SettingsTrustTabView: View {
             }
             .padding(.vertical, 4)
             .accessibilityElement(children: .combine)
+
+            if viewModel.ledger.pendingBytes > 0 {
+                Button {
+                    showConfirmEmptiedDialog = true
+                } label: {
+                    Label("I Emptied Recently Deleted", systemImage: "checkmark.circle")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .tint(ShrinkrollPalette.pineAccent)
+            }
         }
     }
 
@@ -87,7 +111,7 @@ struct SettingsTrustTabView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .tint(ShrinkrollPalette.pine)
+            .tint(ShrinkrollPalette.pineButton)
             .frame(minHeight: 44)
         } header: {
             Text("Compression Defaults")
@@ -98,46 +122,18 @@ struct SettingsTrustTabView: View {
 
     private var metadataPreservationSection: some View {
         Section {
-            metadataRow(
-                label: "Creation Date",
-                status: "Preserved",
-                preserved: true
-            )
+            metadataRow(label: "Creation Date", status: "Preserved", preserved: true)
             metadataRow(
                 label: "GPS Location",
                 status: viewModel.preserveGPS ? "Preserved (ON)" : "Stripped (OFF)",
                 preserved: viewModel.preserveGPS
             )
-            metadataRow(
-                label: "Favorites",
-                status: "Preserved",
-                preserved: true
-            )
-            metadataRow(
-                label: "User-Created Albums",
-                status: "Preserved",
-                preserved: true
-            )
-            metadataRow(
-                label: "Captions (iOS 27+)",
-                status: "Preserved",
-                preserved: true
-            )
-            metadataRow(
-                label: "Captions (iOS 17–26)",
-                status: "Not carried over — no public write API",
-                preserved: false
-            )
-            metadataRow(
-                label: "Shared Album Links",
-                status: "Not carried over",
-                preserved: false
-            )
-            metadataRow(
-                label: "Non-Destructive Edit Stacks",
-                status: "Not carried over (current edits baked in)",
-                preserved: false
-            )
+            metadataRow(label: "Favorites", status: "Preserved", preserved: true)
+            metadataRow(label: "User-Created Albums", status: "Preserved", preserved: true)
+            metadataRow(label: "Captions (iOS 27+)", status: "Preserved", preserved: true)
+            metadataRow(label: "Captions (iOS 17–26)", status: "Not carried over — no public write API", preserved: false)
+            metadataRow(label: "Shared Album Links", status: "Not carried over", preserved: false)
+            metadataRow(label: "Non-Destructive Edit Stacks", status: "Not carried over (current edits baked in)", preserved: false)
         } header: {
             Text("Metadata Preservation")
         } footer: {
@@ -148,7 +144,7 @@ struct SettingsTrustTabView: View {
     private func metadataRow(label: String, status: String, preserved: Bool) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: preserved ? "checkmark.circle.fill" : "minus.circle.fill")
-                .foregroundStyle(preserved ? ShrinkrollPalette.pine : ShrinkrollPalette.caution)
+                .foregroundStyle(preserved ? ShrinkrollPalette.pineAccent : ShrinkrollPalette.cautionAccent)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(label)
@@ -175,31 +171,33 @@ struct SettingsTrustTabView: View {
             if let sourceURL = Self.sourceURL {
                 Link(destination: sourceURL) {
                     LabeledContent("Source Code", value: "github.com/nilnag/shrinkroll")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 }
-                .frame(minHeight: 44)
             }
 
             if let privacyURL = Self.privacyURL {
-                Link("Privacy Policy", destination: privacyURL)
-                    .frame(minHeight: 44)
+                Link(destination: privacyURL) {
+                    Text("Privacy Policy")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
             }
 
             if let supportURL = Self.supportURL {
-                Link("Support Documentation", destination: supportURL)
-                    .frame(minHeight: 44)
+                Link(destination: supportURL) {
+                    Text("Support Documentation")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
             }
 
             if let mailURL = Self.mailURL {
                 Link(destination: mailURL) {
                     LabeledContent("Support Email", value: "nilnag@stevenhay.com")
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 }
-                .frame(minHeight: 44)
             }
 
             Button {
-                if let url = Self.appStoreReviewURL {
-                    openURL(url)
-                }
+                if let url = Self.appStoreReviewURL { openURL(url) }
             } label: {
                 Label("Rate on the App Store", systemImage: "star")
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -212,10 +210,10 @@ struct SettingsTrustTabView: View {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "car.side")
                     .font(.title3)
-                    .foregroundStyle(ShrinkrollPalette.slate)
+                    .foregroundStyle(ShrinkrollPalette.slateAccent)
                     .frame(width: 32, height: 32)
                     .background(
-                        ShrinkrollPalette.slate.opacity(0.12),
+                        ShrinkrollPalette.slateAccent.opacity(0.12),
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                     )
                     .accessibilityHidden(true)
@@ -224,7 +222,7 @@ struct SettingsTrustTabView: View {
                     HStack(spacing: 8) {
                         Text("Glovebook")
                             .font(.subheadline.weight(.semibold))
-                        StatusBadgePill(text: "Upcoming", tint: ShrinkrollPalette.slate)
+                        StatusBadgePill(text: "Upcoming", tint: ShrinkrollPalette.slateAccent)
                     }
                     Text("Local-first vehicle maintenance and service logbook by Nil Nag.")
                         .font(.footnote)

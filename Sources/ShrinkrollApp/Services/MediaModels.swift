@@ -31,6 +31,7 @@ public struct VideoAssetItem: Sendable, Equatable, Identifiable {
     public let caption: String?
     public let isFavorite: Bool
     public let userAlbumIDs: [String]
+    public var hasVerifiedTrackCounts: Bool
 
     public init(
         id: String,
@@ -47,7 +48,8 @@ public struct VideoAssetItem: Sendable, Equatable, Identifiable {
         location: Coordinate2D?,
         caption: String?,
         isFavorite: Bool,
-        userAlbumIDs: [String]
+        userAlbumIDs: [String],
+        hasVerifiedTrackCounts: Bool = false
     ) {
         self.id = id
         self.creationDate = creationDate
@@ -64,13 +66,16 @@ public struct VideoAssetItem: Sendable, Equatable, Identifiable {
         self.caption = caption
         self.isFavorite = isFavorite
         self.userAlbumIDs = userAlbumIDs
+        self.hasVerifiedTrackCounts = hasVerifiedTrackCounts
     }
 
     public func makeSourceDescriptor() -> SourceMediaDescriptor? {
-        guard let originalBytes = knownByteSize,
+        guard hasVerifiedTrackCounts,
+              let originalBytes = knownByteSize,
               originalBytes > 0,
               durationSeconds.isFinite,
-              durationSeconds > 0
+              durationSeconds > 0,
+              videoTrackCount >= 1
         else {
             return nil
         }
@@ -86,7 +91,7 @@ public struct VideoAssetItem: Sendable, Equatable, Identifiable {
             kind: .video,
             originalBytes: originalBytes,
             durationSeconds: durationSeconds,
-            videoTrackCount: max(0, videoTrackCount),
+            videoTrackCount: videoTrackCount,
             audioTrackCount: max(0, audioTrackCount),
             creationDate: sanitizedDate,
             location: sanitizedLocation,
@@ -109,6 +114,7 @@ public struct PhotoAssetItem: Sendable, Equatable, Identifiable {
     public let caption: String?
     public let isFavorite: Bool
     public let userAlbumIDs: [String]
+    public let isRawPhoto: Bool
 
     public init(
         id: String,
@@ -123,7 +129,8 @@ public struct PhotoAssetItem: Sendable, Equatable, Identifiable {
         location: Coordinate2D?,
         caption: String?,
         isFavorite: Bool,
-        userAlbumIDs: [String]
+        userAlbumIDs: [String],
+        isRawPhoto: Bool = false
     ) {
         self.id = id
         self.monthKey = monthKey
@@ -138,6 +145,7 @@ public struct PhotoAssetItem: Sendable, Equatable, Identifiable {
         self.caption = caption
         self.isFavorite = isFavorite
         self.userAlbumIDs = userAlbumIDs
+        self.isRawPhoto = isRawPhoto
     }
 
     public func makeSourceDescriptor() -> SourceMediaDescriptor? {
@@ -179,11 +187,31 @@ public struct SimilarPhotoGroup: Sendable, Equatable, Identifiable {
     }
 }
 
+public struct SavedAssetInspection: Sendable, Equatable {
+    public let descriptor: SavedAssetDescriptor
+    public let favoriteMatched: Bool
+    public let albumsMatched: Bool
+    public let colorPreserved: Bool?
+
+    public init(
+        descriptor: SavedAssetDescriptor,
+        favoriteMatched: Bool,
+        albumsMatched: Bool,
+        colorPreserved: Bool?
+    ) {
+        self.descriptor = descriptor
+        self.favoriteMatched = favoriteMatched
+        self.albumsMatched = albumsMatched
+        self.colorPreserved = colorPreserved
+    }
+}
+
 public enum CompressionProgressEvent: Sendable, Equatable {
     case progress(Double)
     case retrying(newVideoBitrateBps: Int)
     case finished(outputURL: URL, outputBytes: Int64, wasHDRPreserved: Bool)
     case alreadyWithinCap
+    case notSmallerThanOriginal(actualBytes: Int64, sourceBytes: Int64)
     case exceededCap(actualBytes: Int64, targetCapBytes: Int64)
     case insufficientSpace(requiredBytes: Int64, availableBytes: Int64)
     case failed(String)
@@ -223,16 +251,21 @@ public struct SaveToPhotosRequest: Sendable, Equatable {
 
 public enum ShrinkrollServiceError: Error, Sendable, Equatable, LocalizedError {
     case assetNotFound
+    case assetNotFoundOrChanged
     case inCloudRequiresDownload
     case downloadFailed(String)
     case saveFailed(String)
     case encodeFailed(String)
+    case invalidMedia(String)
+    case metadataStripFailed(String)
     case insufficientDiskSpace(requiredBytes: Int64, availableBytes: Int64)
 
     public var errorDescription: String? {
         switch self {
         case .assetNotFound:
             return "The selected Photos item could not be found."
+        case .assetNotFoundOrChanged:
+            return "One or more Photos items changed or could no longer be found. No files were deleted."
         case .inCloudRequiresDownload:
             return "This item is stored in iCloud and must be downloaded first."
         case .downloadFailed(let detail):
@@ -241,6 +274,10 @@ public enum ShrinkrollServiceError: Error, Sendable, Equatable, LocalizedError {
             return "Failed to update Photos library: \(detail)"
         case .encodeFailed(let detail):
             return "Compression failed: \(detail)"
+        case .invalidMedia(let detail):
+            return "Media could not be processed: \(detail)"
+        case .metadataStripFailed(let detail):
+            return "Metadata removal check failed: \(detail)"
         case .insufficientDiskSpace(let requiredBytes, let availableBytes):
             let req = DecimalByteFormatter.format(requiredBytes)
             let avail = DecimalByteFormatter.format(availableBytes)

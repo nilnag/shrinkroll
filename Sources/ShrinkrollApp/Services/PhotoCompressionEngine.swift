@@ -14,22 +14,50 @@ public actor PhotoCompressionEngine {
         quality: Double = 0.78,
         preserveGPS: Bool
     ) throws -> (fileURL: URL, outputBytes: Int64) {
+        try Task.checkCancellation()
         guard !imageData.isEmpty else {
-            throw ShrinkrollServiceError.encodeFailed("Source image data is empty.")
+            throw ShrinkrollServiceError.invalidMedia("Source image data is empty.")
         }
 
         let clampedQuality = min(1.0, max(0.1, quality.isFinite ? quality : 0.78))
         let maxEdge = max(64, targetMaxLongEdge)
 
-        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil),
-              CGImageSourceGetCount(source) > 0
+        guard let source = CGImageSourceCreateWithData(imageData as CFData, nil) else {
+            throw ShrinkrollServiceError.invalidMedia("Could not decode source image.")
+        }
+        let frameCount = CGImageSourceGetCount(source)
+        guard frameCount > 0 else {
+            throw ShrinkrollServiceError.invalidMedia("Source image contains no frames.")
+        }
+        guard frameCount == 1 else {
+            throw ShrinkrollServiceError.invalidMedia("Animated or multi-frame images are not supported.")
+        }
+        guard CGImageSourceGetStatus(source) == .statusComplete,
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
         else {
-            throw ShrinkrollServiceError.encodeFailed("Could not decode source image.")
+            throw ShrinkrollServiceError.invalidMedia("Source image is incomplete or truncated.")
+        }
+
+        try Task.checkCancellation()
+
+        // Decode full image BEFORE calling CGImageSourceCopyPropertiesAtIndex: on macOS/iOS,
+        // reading properties first can mask `.statusIncomplete` for truncated JPEGs.
+        guard let full = CGImageSourceCreateImageAtIndex(
+            source,
+            0,
+            [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+        ) else {
+            throw ShrinkrollServiceError.encodeFailed("Could not decode image pixels.")
+        }
+        guard CGImageSourceGetStatus(source) == .statusComplete,
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
+        else {
+            throw ShrinkrollServiceError.invalidMedia("Source image is incomplete or truncated.")
         }
 
         let sourceProperties = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]) ?? [:]
-        let srcWidth = (sourceProperties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
-        let srcHeight = (sourceProperties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        let srcWidth = (sourceProperties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? full.width
+        let srcHeight = (sourceProperties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? full.height
         let shouldDownsample = max(srcWidth, srcHeight) > maxEdge
 
         let renderedImage: CGImage
@@ -44,63 +72,92 @@ public actor PhotoCompressionEngine {
             guard let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
                 throw ShrinkrollServiceError.encodeFailed("Could not resize image.")
             }
+            guard CGImageSourceGetStatus(source) == .statusComplete,
+                  CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
+            else {
+                throw ShrinkrollServiceError.invalidMedia("Source image is incomplete or truncated.")
+            }
             renderedImage = thumb
             bakedTransform = true
         } else {
-            let decodeOptions: [CFString: Any] = [
-                kCGImageSourceShouldCacheImmediately: true
-            ]
-            guard let full = CGImageSourceCreateImageAtIndex(source, 0, decodeOptions as CFDictionary) else {
-                throw ShrinkrollServiceError.encodeFailed("Could not decode image pixels.")
-            }
             renderedImage = full
             bakedTransform = false
         }
 
+        try Task.checkCancellation()
+
         var metadata = Self.sanitizedMetadata(
             from: sourceProperties,
+            renderedWidth: renderedImage.width,
+            renderedHeight: renderedImage.height,
             preserveGPS: preserveGPS,
             resetOrientation: bakedTransform
         )
         metadata[kCGImageDestinationLossyCompressionQuality] = clampedQuality
 
         let supportedTypes = Set((CGImageDestinationCopyTypeIdentifiers() as? [String]) ?? [])
-        let preferredTargets: [(uti: String, ext: String)] = {
-            var list: [(String, String)] = []
-            if supportedTypes.contains(UTType.heic.identifier) {
-                list.append((UTType.heic.identifier, "heic"))
-            }
-            list.append((UTType.jpeg.identifier, "jpg"))
-            return list
-        }()
+        var preferredTargets: [(uti: String, ext: String)] = []
+        if supportedTypes.contains(UTType.heic.identifier) {
+            preferredTargets.append((UTType.heic.identifier, "heic"))
+        }
+        preferredTargets.append((UTType.jpeg.identifier, "jpg"))
 
+        let sourceByteCount = Int64(imageData.count)
         for target in preferredTargets {
+            try Task.checkCancellation()
             let outputURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("shrinkroll-photo-\(UUID().uuidString)")
                 .appendingPathExtension(target.ext)
 
-            if let destination = CGImageDestinationCreateWithURL(
+            guard let destination = CGImageDestinationCreateWithURL(
                 outputURL as CFURL,
                 target.uti as CFString,
                 1,
                 nil
-            ) {
-                CGImageDestinationAddImage(destination, renderedImage, metadata as CFDictionary)
-                if CGImageDestinationFinalize(destination) {
-                    let fileSize = Int64((try? outputURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-                    if fileSize > 0 {
-                        return (fileURL: outputURL, outputBytes: fileSize)
-                    }
+            ) else {
+                try? FileManager.default.removeItem(at: outputURL)
+                continue
+            }
+
+            CGImageDestinationAddImage(destination, renderedImage, metadata as CFDictionary)
+            guard CGImageDestinationFinalize(destination) else {
+                try? FileManager.default.removeItem(at: outputURL)
+                continue
+            }
+
+            if Task.isCancelled {
+                try? FileManager.default.removeItem(at: outputURL)
+                throw CancellationError()
+            }
+
+            let fileSize = Int64((try? outputURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            guard fileSize > 0, fileSize < sourceByteCount else {
+                try? FileManager.default.removeItem(at: outputURL)
+                throw ShrinkrollServiceError.invalidMedia("Compressed copy was not smaller than the original.")
+            }
+
+            if !preserveGPS {
+                do {
+                    try Self.verifyMetadataStripped(at: outputURL)
+                } catch {
+                    try? FileManager.default.removeItem(at: outputURL)
+                    throw error
                 }
             }
-            try? FileManager.default.removeItem(at: outputURL)
+
+            if Task.isCancelled {
+                try? FileManager.default.removeItem(at: outputURL)
+                throw CancellationError()
+            }
+
+            return (fileURL: outputURL, outputBytes: fileSize)
         }
 
         throw ShrinkrollServiceError.encodeFailed("Could not encode compressed image.")
     }
 
     public func computeFeaturePrint(imageData: Data) -> [Float]? {
-        guard !imageData.isEmpty else { return nil }
+        guard !Task.isCancelled, !imageData.isEmpty else { return nil }
 
         let request = VNGenerateImageFeaturePrintRequest()
         let handler = VNImageRequestHandler(data: imageData, options: [:])
@@ -159,7 +216,8 @@ public actor PhotoCompressionEngine {
     }
 
     public func computeSharpnessEstimate(imageData: Data) -> Double {
-        guard !imageData.isEmpty,
+        guard !Task.isCancelled,
+              !imageData.isEmpty,
               let source = CGImageSourceCreateWithData(imageData as CFData, nil),
               CGImageSourceGetCount(source) > 0
         else {
@@ -238,25 +296,78 @@ public actor PhotoCompressionEngine {
 
     private nonisolated static func sanitizedMetadata(
         from sourceProperties: [CFString: Any],
+        renderedWidth: Int,
+        renderedHeight: Int,
         preserveGPS: Bool,
         resetOrientation: Bool
     ) -> [CFString: Any] {
-        var result = sourceProperties
-        result.removeValue(forKey: kCGImagePropertyPixelWidth)
-        result.removeValue(forKey: kCGImagePropertyPixelHeight)
-
-        if !preserveGPS {
-            result.removeValue(forKey: kCGImagePropertyGPSDictionary)
+        if preserveGPS {
+            var result = sourceProperties
+            result.removeValue(forKey: kCGImagePropertyPixelWidth)
+            result.removeValue(forKey: kCGImagePropertyPixelHeight)
+            if resetOrientation {
+                result[kCGImagePropertyOrientation] = 1
+                if var tiff = result[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+                    tiff[kCGImagePropertyTIFFOrientation] = 1
+                    result[kCGImagePropertyTIFFDictionary] = tiff
+                }
+            }
+            return result
         }
 
+        // Strict allowlist when preserveGPS == false: strip {GPS}, {IPTC}, {TIFF}, {ExifAux}, UserComment, etc.
+        var allowlisted: [CFString: Any] = [
+            kCGImagePropertyPixelWidth: renderedWidth,
+            kCGImagePropertyPixelHeight: renderedHeight
+        ]
         if resetOrientation {
-            result[kCGImagePropertyOrientation] = 1
-            if var tiff = result[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
-                tiff[kCGImagePropertyTIFFOrientation] = 1
-                result[kCGImagePropertyTIFFDictionary] = tiff
+            allowlisted[kCGImagePropertyOrientation] = 1
+        } else if let orientation = sourceProperties[kCGImagePropertyOrientation] {
+            allowlisted[kCGImagePropertyOrientation] = orientation
+        }
+        if let colorModel = sourceProperties[kCGImagePropertyColorModel] {
+            allowlisted[kCGImagePropertyColorModel] = colorModel
+        }
+        if let profileName = sourceProperties[kCGImagePropertyProfileName] {
+            allowlisted[kCGImagePropertyProfileName] = profileName
+        }
+
+        if let sourceExif = sourceProperties[kCGImagePropertyExifDictionary] as? [CFString: Any] {
+            let allowedExifKeys: [CFString] = [
+                kCGImagePropertyExifDateTimeOriginal,
+                kCGImagePropertyExifDateTimeDigitized,
+                kCGImagePropertyExifSubsecTimeOriginal,
+                kCGImagePropertyExifOffsetTimeOriginal
+            ]
+            var filteredExif: [CFString: Any] = [:]
+            for key in allowedExifKeys {
+                if let value = sourceExif[key] {
+                    filteredExif[key] = value
+                }
+            }
+            if !filteredExif.isEmpty {
+                allowlisted[kCGImagePropertyExifDictionary] = filteredExif
             }
         }
+        return allowlisted
+    }
 
-        return result
+    private nonisolated static func verifyMetadataStripped(at url: URL) throws {
+        guard let destSource = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(destSource, 0, nil) as? [CFString: Any]
+        else {
+            throw ShrinkrollServiceError.metadataStripFailed("Could not inspect exported image metadata.")
+        }
+        if props[kCGImagePropertyGPSDictionary] != nil {
+            throw ShrinkrollServiceError.metadataStripFailed("GPS metadata remained in exported image.")
+        }
+        if props[kCGImagePropertyIPTCDictionary] != nil {
+            throw ShrinkrollServiceError.metadataStripFailed("IPTC metadata remained in exported image.")
+        }
+        if let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any],
+           exif[kCGImagePropertyExifUserComment] != nil
+        {
+            throw ShrinkrollServiceError.metadataStripFailed("EXIF UserComment remained in exported image.")
+        }
     }
 }

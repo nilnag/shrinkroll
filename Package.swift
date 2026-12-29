@@ -12,10 +12,21 @@ let package = Package(
             name: "ShrinkrollCore",
             path: "Sources/ShrinkrollCore"
         ),
+        .target(
+            name: "ShrinkrollMediaServices",
+            dependencies: ["ShrinkrollCore"],
+            path: "Sources/ShrinkrollApp/Services",
+            exclude: ["PhotoLibraryActor.swift"]
+        ),
         .testTarget(
             name: "ShrinkrollCoreTests",
             dependencies: ["ShrinkrollCore"],
             path: "Tests/ShrinkrollCoreTests"
+        ),
+        .testTarget(
+            name: "ShrinkrollMediaTests",
+            dependencies: ["ShrinkrollCore", "ShrinkrollMediaServices"],
+            path: "Tests/ShrinkrollMediaTests"
         ),
     ]
 )

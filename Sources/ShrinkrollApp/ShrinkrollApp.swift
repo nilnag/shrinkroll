@@ -11,11 +11,9 @@ struct ShrinkrollApp: App {
         WindowGroup {
             RootTabView()
                 .environment(viewModel)
-                .tint(ShrinkrollPalette.slate)
+                .tint(ShrinkrollPalette.slateAccent)
                 .task { await viewModel.bootstrapIfNeeded() }
-                .onChange(of: scenePhase) { _, newPhase in
-                    viewModel.handleScenePhaseChange(newPhase)
-                }
+                .onChange(of: scenePhase) { _, newPhase in viewModel.handleScenePhaseChange(newPhase) }
         }
     }
 }
@@ -26,37 +24,24 @@ private struct RootTabView: View {
     var body: some View {
         @Bindable var bindable = viewModel
         TabView(selection: $bindable.activeTab) {
-            VideosTabView()
-                .tabItem { Label("Videos", systemImage: "film.stack") }
-                .tag(0)
-
-            PhotosTabView()
-                .tabItem { Label("Photos", systemImage: "photo.on.rectangle.angled") }
-                .tag(1)
-
-            SettingsTrustTabView()
-                .tabItem { Label("Settings", systemImage: "gearshape") }
-                .tag(2)
+            VideosTabView().tabItem { Label("Videos", systemImage: "film.stack") }.tag(0)
+            PhotosTabView().tabItem { Label("Photos", systemImage: "photo.on.rectangle.angled") }.tag(1)
+            SettingsTrustTabView().tabItem { Label("Settings", systemImage: "gearshape") }.tag(2)
         }
         .sheet(item: $bindable.activeSheet) { sheet in
-            CompressionSheetsRouter(sheet: sheet)
-                .environment(viewModel)
+            CompressionSheetsRouter(sheet: sheet).environment(viewModel)
         }
     }
 }
 
 enum PhotosSegment: String, CaseIterable, Identifiable, Sendable {
-    case triage
-    case similarAndScreenshots
-    case largePhotos
-
+    case triage, similarAndScreenshots, largePhotos
     var id: String { rawValue }
-
     var title: String {
         switch self {
-        case .triage: return "Triage"
-        case .similarAndScreenshots: return "Similar & Screenshots"
-        case .largePhotos: return "Large Photos"
+        case .triage: "Triage"
+        case .similarAndScreenshots: "Similar & Screenshots"
+        case .largePhotos: "Large Photos"
         }
     }
 }
@@ -70,6 +55,9 @@ struct PendingEncodeConfirmation: Identifiable, Sendable {
     let originalBytes: Int64?
     let warnings: [MediaWarning]
     let trimRange: TrimRange?
+    var confirmedWarnings: Set<MediaWarning> = []
+    var resolvedLocalURL: URL? = nil
+    let confirmationID: UUID = UUID()
 }
 
 struct TrimPromptContext: Identifiable, Sendable {
@@ -81,102 +69,75 @@ struct TrimPromptContext: Identifiable, Sendable {
     let preset: CompressionPreset
 }
 
-struct PreviewComparisonContext: Identifiable, Sendable {
-    let id: String
+struct VerificationDisplayDetails: Sendable {
     let title: String
-    let originalURL: URL?
-    let compressedURL: URL?
-    let originalBytes: Int64
-    let compressedBytes: Int64
-    let presetLabel: String
-    let isSamplePreview: Bool
-}
-
-struct PostSaveVerificationContext: Identifiable, Sendable {
-    let id: String
-    let title: String
-    let receipt: VerifiedSaveReceipt
+    let kind: MediaKind
     let originalBytes: Int64
     let outputBytes: Int64
     let hasAudio: Bool
     let hadCreationDate: Bool
     let preserveGPS: Bool
     let hadLocation: Bool
-    let hadAlbumsOrFavorite: Bool
+    let hadCaption: Bool
+    let hadFavorite: Bool
+    let hadUserAlbums: Bool
     let captionVerifiedOnOS: Bool
+    let presetLabel: String
 }
 
-enum ActiveCompressionSheet: Identifiable, Sendable {
-    case confirmEncode(PendingEncodeConfirmation)
-    case trimRequired(TrimPromptContext)
-    case preview(PreviewComparisonContext)
-    case postSaveVerification(PostSaveVerificationContext)
-    case recovery
+enum ActiveSheet: Identifiable, Sendable {
+    case preEncodeConfirm(PendingEncodeConfirmation)
+    case trim(TrimPromptContext)
+    case preview(
+        originalURL: URL?, savedURL: URL?, originalBytes: Int64, outputBytes: Int64,
+        kind: MediaKind, label: String, wasHDRPreserved: Bool?, isDemoSample: Bool,
+        receipt: VerifiedSaveReceipt?
+    )
+    case verification(receipt: VerifiedSaveReceipt, inspection: SavedAssetInspection)
+    case defectiveCopy(savedAssetID: String, originalAssetID: String, reasons: [VerificationFailureReason])
+    case recovery(items: [QueueItemRecord])
 
     var id: String {
         switch self {
-        case let .confirmEncode(ctx): return "confirm:\(ctx.id)"
-        case let .trimRequired(ctx): return "trim:\(ctx.id)"
-        case let .preview(ctx): return "preview:\(ctx.id)"
-        case let .postSaveVerification(ctx): return "verify:\(ctx.id)"
-        case .recovery: return "recovery"
+        case let .preEncodeConfirm(ctx): "confirm:\(ctx.id):\(ctx.confirmationID.uuidString)"
+        case let .trim(ctx): "trim:\(ctx.id)"
+        case let .preview(_, _, _, _, _, label, _, _, receipt): "preview:\(receipt?.savedAssetID ?? label)"
+        case let .verification(receipt, _): "verify:\(receipt.savedAssetID)"
+        case let .defectiveCopy(savedID, originalID, _): "defective:\(originalID):\(savedID)"
+        case .recovery: "recovery"
         }
     }
 }
 
 enum ShrinkrollPalette {
-    /// Nil Nag calm slate (#1f4e68) with Light, Dark, and Increase Contrast variants.
-    static let slate = Color(
-        uiColor: UIColor { traits in
+    private static func adaptive(
+        light: (CGFloat, CGFloat, CGFloat), lightHigh: (CGFloat, CGFloat, CGFloat),
+        dark: (CGFloat, CGFloat, CGFloat), darkHigh: (CGFloat, CGFloat, CGFloat)
+    ) -> Color {
+        Color(uiColor: UIColor { traits in
             let high = traits.accessibilityContrast == .high
-            if traits.userInterfaceStyle == .dark {
-                return high
-                    ? UIColor(red: 143 / 255, green: 208 / 255, blue: 239 / 255, alpha: 1)
-                    : UIColor(red: 100 / 255, green: 173 / 255, blue: 209 / 255, alpha: 1)
-            }
-            return high
-                ? UIColor(red: 18 / 255, green: 53 / 255, blue: 72 / 255, alpha: 1)
-                : UIColor(red: 31 / 255, green: 78 / 255, blue: 104 / 255, alpha: 1)
-        }
-    )
+            let c = traits.userInterfaceStyle == .dark ? (high ? darkHigh : dark) : (high ? lightHigh : light)
+            return UIColor(red: c.0 / 255, green: c.1 / 255, blue: c.2 / 255, alpha: 1)
+        })
+    }
 
-    /// Nil Nag alpine pine (#205a42) with Light, Dark, and Increase Contrast variants.
-    static let pine = Color(
-        uiColor: UIColor { traits in
-            let high = traits.accessibilityContrast == .high
-            if traits.userInterfaceStyle == .dark {
-                return high
-                    ? UIColor(red: 130 / 255, green: 212 / 255, blue: 176 / 255, alpha: 1)
-                    : UIColor(red: 82 / 255, green: 176 / 255, blue: 136 / 255, alpha: 1)
-            }
-            return high
-                ? UIColor(red: 19 / 255, green: 61 / 255, blue: 43 / 255, alpha: 1)
-                : UIColor(red: 32 / 255, green: 90 / 255, blue: 66 / 255, alpha: 1)
-        }
-    )
+    /// Adaptive foreground text/icon tints (Light, Dark, Increase Contrast).
+    static let slateAccent = adaptive(light: (31, 78, 104), lightHigh: (18, 53, 72), dark: (100, 173, 209), darkHigh: (143, 208, 239))
+    static let pineAccent = adaptive(light: (32, 90, 66), lightHigh: (19, 61, 43), dark: (82, 176, 136), darkHigh: (130, 212, 176))
+    static let cautionAccent = adaptive(light: (138, 83, 0), lightHigh: (102, 61, 0), dark: (230, 169, 76), darkHigh: (245, 198, 120))
 
-    static let caution = Color(
-        uiColor: UIColor { traits in
-            let high = traits.accessibilityContrast == .high
-            if traits.userInterfaceStyle == .dark {
-                return high
-                    ? UIColor(red: 245 / 255, green: 198 / 255, blue: 120 / 255, alpha: 1)
-                    : UIColor(red: 230 / 255, green: 169 / 255, blue: 76 / 255, alpha: 1)
-            }
-            return high
-                ? UIColor(red: 102 / 255, green: 61 / 255, blue: 0 / 255, alpha: 1)
-                : UIColor(red: 138 / 255, green: 83 / 255, blue: 0 / 255, alpha: 1)
-        }
-    )
+    /// Filled button backgrounds achieving WCAG AA >= 4.5:1 with white text across Light, Dark, and Increase Contrast.
+    static let slateButton = Color(red: 0x1a / 255.0, green: 0x44 / 255.0, blue: 0x5d / 255.0)
+    static let pineButton = Color(red: 0x19 / 255.0, green: 0x4d / 255.0, blue: 0x38 / 255.0)
+    static let cautionButton = Color(red: 0x8a / 255.0, green: 0x4b / 255.0, blue: 0x00 / 255.0)
 
+    static let slate = slateAccent
+    static let pine = pineAccent
+    static let caution = cautionAccent
     static let surface = Color(uiColor: .secondarySystemGroupedBackground)
-
-    static let border = Color(
-        uiColor: UIColor { traits in
-            let alpha: CGFloat = traits.accessibilityContrast == .high ? 0.55 : 0.18
-            return UIColor.separator.withAlphaComponent(alpha)
-        }
-    )
+    static let border = Color(uiColor: UIColor {
+        UIColor.separator.withAlphaComponent($0.accessibilityContrast == .high ? 0.55 : 0.18)
+    })
 }
 
 struct StatusBadgePill: View {
@@ -205,32 +166,94 @@ struct CalmBannerView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: systemImage)
-                    .foregroundStyle(tint)
-                    .font(.title3)
-                    .accessibilityHidden(true)
+                Image(systemName: systemImage).foregroundStyle(tint).font(.title3).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.subheadline.weight(.semibold))
-                    Text(message)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(message).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
             if let actionTitle, let action {
-                Button(actionTitle, action: action)
+                Button(action: action) { Text(actionTitle).frame(minHeight: 44) }
                     .buttonStyle(.bordered)
                     .tint(tint)
-                    .frame(minHeight: 44)
             }
         }
         .padding(12)
         .background(tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(tint.opacity(0.3), lineWidth: 1)
-        )
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tint.opacity(0.3), lineWidth: 1))
+    }
+}
+
+struct CompressionStatusBannersView: View {
+    @Environment(AppViewModel.self) private var viewModel
+
+    var body: some View {
+        if viewModel.authState == .limited {
+            CalmBannerView(
+                systemImage: "photo.badge.plus", title: "Limited Photos Access",
+                message: "Shrinkroll only sees the items you selected.", tint: ShrinkrollPalette.slateAccent,
+                actionTitle: "Select More Photos…", action: { viewModel.presentLimitedLibraryPicker() }
+            )
+        }
+        if let notice = viewModel.lowPowerOrThermalNotice {
+            CalmBannerView(systemImage: "thermometer.medium", title: "Paced Compression Active", message: notice, tint: ShrinkrollPalette.cautionAccent)
+        }
+        if !viewModel.pendingDecisionItems.isEmpty {
+            CalmBannerView(
+                systemImage: "checkmark.seal", title: "Pending Decisions",
+                message: "\(viewModel.pendingDecisionItems.count) saved item(s) waiting for your review before any original is moved.",
+                tint: ShrinkrollPalette.pineAccent, actionTitle: "Review Pending",
+                action: { Task { await viewModel.openFirstPendingDecision() } }
+            )
+        }
+        if !viewModel.recoveryItems.isEmpty {
+            CalmBannerView(
+                systemImage: "checkmark.shield", title: "Interrupted Save Ready to Verify",
+                message: "\(viewModel.recoveryItems.count) item(s) finished saving before the app closed. Re-verify without re-encoding.",
+                tint: ShrinkrollPalette.pineAccent, actionTitle: "Review & Recover",
+                action: { viewModel.openRecoverySheet() }
+            )
+        }
+        if !viewModel.interruptedRestartItems.isEmpty && !viewModel.isEncoding {
+            CalmBannerView(
+                systemImage: "arrow.clockwise.circle", title: "Interrupted Compression",
+                message: "\(viewModel.interruptedRestartItems.count) item(s) paused or queued.",
+                tint: ShrinkrollPalette.slateAccent, actionTitle: "Resume",
+                action: { viewModel.resumeInterruptedItems() }
+            )
+        }
+        if let errorMessage = viewModel.lastErrorMessage {
+            CalmBannerView(
+                systemImage: "exclamationmark.triangle", title: "Action Needed",
+                message: errorMessage, tint: ShrinkrollPalette.cautionAccent,
+                actionTitle: "Dismiss", action: { viewModel.lastErrorMessage = nil }
+            )
+        }
+        if viewModel.isEncoding {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label(viewModel.isCancelling ? "Cancelling…" : "Compressing On Device", systemImage: "gearshape.2")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(ShrinkrollPalette.pineAccent)
+                    Spacer()
+                    Text("\(Int((viewModel.activeProgress * 100).rounded()))%")
+                        .font(.subheadline.weight(.semibold)).monospacedDigit()
+                }
+                ProgressView(value: min(max(viewModel.activeProgress, 0), 1)).tint(ShrinkrollPalette.pineAccent)
+                if let status = viewModel.activeStatusMessage {
+                    Text(status).font(.footnote).foregroundStyle(.secondary)
+                }
+                Button(role: .destructive) { viewModel.cancelActiveEncode() } label: {
+                    Text(viewModel.isCancelling ? "Cancelling…" : "Cancel").frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .disabled(viewModel.isCancelling)
+            }
+            .padding(14)
+            .background(ShrinkrollPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ShrinkrollPalette.pineAccent.opacity(0.35), lineWidth: 1))
+        }
     }
 }
 
@@ -246,14 +269,8 @@ struct AssetThumbnailView: View {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 ZStack {
-                    LinearGradient(
-                        colors: [ShrinkrollPalette.slate.opacity(0.24), ShrinkrollPalette.pine.opacity(0.24)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    Image(systemName: fallbackSymbol)
-                        .font(.title3)
-                        .foregroundStyle(ShrinkrollPalette.slate)
+                    LinearGradient(colors: [ShrinkrollPalette.slateAccent.opacity(0.24), ShrinkrollPalette.pineAccent.opacity(0.24)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Image(systemName: fallbackSymbol).font(.title3).foregroundStyle(ShrinkrollPalette.slateAccent)
                 }
             }
         }
@@ -268,14 +285,12 @@ struct AssetThumbnailView: View {
 }
 
 enum AppSystemHelpers {
-    @MainActor
-    static func activeWindowScene() -> UIWindowScene? {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive }
-            ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    @MainActor static func activeWindowScene() -> UIWindowScene? {
+        foregroundActiveWindowScene() ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
     }
-
+    @MainActor static func foregroundActiveWindowScene() -> UIWindowScene? {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
+    }
     static func deviceConditionNotice() -> String? {
         let info = ProcessInfo.processInfo
         if info.thermalState == .serious || info.thermalState == .critical {
@@ -286,21 +301,122 @@ enum AppSystemHelpers {
         }
         return nil
     }
-
     static func freeSpaceError(estimatedOutputBytes: Int64) -> String? {
         let available = (try? URL(fileURLWithPath: NSHomeDirectory())
             .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             .volumeAvailableCapacityForImportantUsage) ?? 0
-        if case let .insufficient(req, avail, _) = FreeSpaceGuard.evaluate(
-            availableBytes: available,
-            estimatedOutputBytes: estimatedOutputBytes
-        ) {
-            return ShrinkrollServiceError.insufficientDiskSpace(
-                requiredBytes: req,
-                availableBytes: avail
-            ).localizedDescription
+        if case let .insufficient(req, avail, _) = FreeSpaceGuard.evaluate(availableBytes: available, estimatedOutputBytes: estimatedOutputBytes) {
+            return ShrinkrollServiceError.insufficientDiskSpace(requiredBytes: req, availableBytes: avail).localizedDescription
         }
         return nil
+    }
+    static func sweepAbandonedTempFiles() {
+        let tempDir = FileManager.default.temporaryDirectory
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return }
+        for url in entries where url.lastPathComponent.hasPrefix("shrinkroll-") { try? FileManager.default.removeItem(at: url) }
+    }
+    static func writeTempCompareData(_ data: Data?) -> URL? {
+        guard let data, !data.isEmpty else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("shrinkroll-compare-\(UUID().uuidString).img")
+        return (try? data.write(to: url, options: .atomic)) != nil ? url : nil
+    }
+    static func activeOrUnresolvedIDs(in queue: BatchQueueStateMachine) -> Set<String> {
+        var ids: Set<String> = []
+        for r in queue.orderedItems {
+            switch r.state {
+            case .idle, .completed, .deleteDeclined, .saveFailed: break
+            case let .verifyingSavedAsset(s), let .verificationFailed(s, _): ids.insert(r.id); ids.insert(s)
+            case let .readyForDeletePrompt(rc): ids.insert(r.id); ids.insert(rc.savedAssetID)
+            case let .interruptedBetweenSaveAndDelete(s, o, _): ids.insert(r.id); ids.insert(s); ids.insert(o)
+            case let .savingToPhotos(p), let .interruptedDuringSave(p): ids.insert(r.id); if let p { ids.insert(p) }
+            default: ids.insert(r.id)
+            }
+        }
+        return ids
+    }
+    static func loadPersistedQueue(
+        queueStore: QueuePersistenceStore, journal: PlaceholderJournalStore, supportDir: URL
+    ) -> (queue: BatchQueueStateMachine, placeholders: [String: String], mutated: Bool, error: String?) {
+        var queue: BatchQueueStateMachine
+        var errorMessage: String?
+        do { queue = try queueStore.load() } catch {
+            let corrupt = supportDir.appendingPathComponent("shrinkroll-queue.corrupt.json")
+            try? FileManager.default.removeItem(at: corrupt)
+            try? FileManager.default.copyItem(at: queueStore.fileURL, to: corrupt)
+            queue = BatchQueueStateMachine()
+            errorMessage = "Saved queue file was unreadable and backed up to shrinkroll-queue.corrupt.json."
+        }
+        var placeholders: [String: String] = [:]
+        var mutated = false
+        do {
+            for entry in try journal.loadAll() {
+                placeholders[entry.originalAssetID] = entry.placeholderAssetID
+                if case .savingToPhotos(placeholderAssetID: nil) = queue.items[entry.originalAssetID]?.state {
+                    try? queue.transition(entry.originalAssetID, to: .savingToPhotos(placeholderAssetID: entry.placeholderAssetID))
+                    mutated = true
+                }
+            }
+        } catch { errorMessage = "Could not load placeholder recovery journal: \(error.localizedDescription)" }
+        if !queue.recoverOnLaunch().isEmpty { mutated = true }
+        return (queue, placeholders, mutated, errorMessage)
+    }
+    static func verificationDetails(
+        for receipt: VerifiedSaveReceipt, inspection: SavedAssetInspection, job: CompressionJobSpec?,
+        expectedFavorite: Bool, expectedAlbums: [String], fallbackPreset: CompressionPreset, captionOSAvailable: Bool
+    ) -> VerificationDisplayDetails {
+        if let job {
+            return VerificationDisplayDetails(
+                title: job.source.kind == .video ? "Compressed Video" : "Compressed Photo", kind: job.source.kind,
+                originalBytes: job.source.originalBytes, outputBytes: inspection.descriptor.outputBytes,
+                hasAudio: job.source.audioTrackCount > 0, hadCreationDate: job.source.creationDate != nil,
+                preserveGPS: job.expectation.preserveGPS, hadLocation: job.source.location != nil,
+                hadCaption: (job.source.caption?.isEmpty == false), hadFavorite: expectedFavorite,
+                hadUserAlbums: !expectedAlbums.isEmpty, captionVerifiedOnOS: captionOSAvailable,
+                presetLabel: job.preset.displayName
+            )
+        }
+        return VerificationDisplayDetails(
+            title: "Coastal Trail 4K HDR", kind: .video,
+            originalBytes: inspection.descriptor.outputBytes + receipt.savedBytes, outputBytes: inspection.descriptor.outputBytes,
+            hasAudio: true, hadCreationDate: true, preserveGPS: true, hadLocation: true, hadCaption: false,
+            hadFavorite: true, hadUserAlbums: false, captionVerifiedOnOS: captionOSAvailable, presetLabel: fallbackPreset.displayName
+        )
+    }
+    static func purgeRevokedGroups(_ groups: [SimilarPhotoGroup], validIDs: Set<String>) -> [SimilarPhotoGroup] {
+        groups.compactMap { g in
+            let rem = g.items.filter { validIDs.contains($0.id) }
+            let dups = g.duplicateIDs.filter { validIDs.contains($0) }
+            return (validIDs.contains(g.keeperID) && rem.count >= 2 && !dups.isEmpty) ? SimilarPhotoGroup(keeperID: g.keeperID, duplicateIDs: dups, items: rem) : nil
+        }
+    }
+    static func validateTriageCommit(ids: [String], similarGroups: [SimilarPhotoGroup], photos: [PhotoAssetItem]) -> (bytes: Int64, error: String?) {
+        let queuedSet = Set(ids)
+        for group in similarGroups where !group.duplicateIDs.isEmpty {
+            if queuedSet.contains(group.keeperID) && group.duplicateIDs.allSatisfy({ queuedSet.contains($0) }) {
+                return (0, "Cannot queue every photo in a similar group. Unqueue the keeper or one duplicate first.")
+            }
+        }
+        let bytes = ids.reduce(Int64(0)) { acc, id in
+            let size = photos.first(where: { $0.id == id })?.knownByteSize ?? 0
+            let (sum, overflow) = acc.addingReportingOverflow(size)
+            return overflow ? Int64.max : sum
+        }
+        return (bytes, nil)
+    }
+    static func buildBatchJobs(
+        videoIDs: [String], videos: [VideoAssetItem], preset: CompressionPreset,
+        codec: VideoCodec, preserveGPS: Bool, isOnCellular: Bool, verifyCaption: Bool
+    ) -> [CompressionJobSpec] {
+        videoIDs.compactMap { id in
+            guard let v = videos.first(where: { $0.id == id }), let src = v.makeSourceDescriptor(), !v.isInCloud else { return nil }
+            var d = v.descriptor; d.isOnCellular = isOnCellular
+            let res = MediaEligibility.evaluate(d, codec: codec); guard res.canCompress, !res.requiresConfirmationBeforeEncode else { return nil }
+            if let cap = preset.targetCapBytes {
+                if BitrateCalculator.isAlreadyWithinCap(sourceBytes: src.originalBytes, targetCapBytes: cap) { return nil }
+                if case .cannotFit = BitrateCalculator.calculate(durationSeconds: v.durationSeconds, targetCapBytes: cap, hasAudio: v.audioTrackCount > 0, sourceBytes: src.originalBytes) { return nil }
+            }
+            return CompressionJobSpec(preset: preset, codec: codec, source: src, expectation: EncodeExpectation(trimRange: nil, targetCapBytes: preset.targetCapBytes, preserveGPS: preserveGPS, verifyCaption: verifyCaption))
+        }
     }
 }
 
@@ -313,14 +429,14 @@ enum DemoFixtures {
         let ledger: SavingsLedger
         let activeTab: Int
         let photosSegment: PhotosSegment
-        let activeSheet: ActiveCompressionSheet?
+        let activeSheet: ActiveSheet?
     }
 
     static func makeSnapshot(screen: String?, captionOSAvailable: Bool) -> Snapshot {
         let base = Date(timeIntervalSince1970: 1_766_500_000)
         let coord = Coordinate2D(latitude: 37.7749, longitude: -122.4194)
         func vid(_ id: String, _ dt: TimeInterval, _ dur: TimeInterval, _ bytes: Int64?, _ hdr: Bool, _ desc: MediaDescriptor) -> VideoAssetItem {
-            VideoAssetItem(id: id, creationDate: base.addingTimeInterval(dt), durationSeconds: dur, pixelWidth: 3840, pixelHeight: 2160, knownByteSize: bytes, isInCloud: desc.isInCloud, isHDR: hdr, audioTrackCount: max(1, desc.audioTrackCount), videoTrackCount: 1, descriptor: desc, location: coord, caption: nil, isFavorite: id == "demo-v1", userAlbumIDs: [])
+            VideoAssetItem(id: id, creationDate: base.addingTimeInterval(dt), durationSeconds: dur, pixelWidth: 3840, pixelHeight: 2160, knownByteSize: bytes, isInCloud: desc.isInCloud, isHDR: hdr, audioTrackCount: max(1, desc.audioTrackCount), videoTrackCount: 1, descriptor: desc, location: coord, caption: nil, isFavorite: id == "demo-v1", userAlbumIDs: [], hasVerifiedTrackCounts: true)
         }
         func pic(_ id: String, _ month: String, _ dt: TimeInterval, _ bytes: Int64, _ shot: Bool, _ live: Bool = false) -> PhotoAssetItem {
             PhotoAssetItem(id: id, monthKey: month, creationDate: base.addingTimeInterval(dt), pixelWidth: 4032, pixelHeight: 3024, knownByteSize: bytes, isInCloud: false, isScreenshot: shot, descriptor: MediaDescriptor(isLivePhoto: live), location: nil, caption: nil, isFavorite: false, userAlbumIDs: [])
@@ -341,29 +457,27 @@ enum DemoFixtures {
         let photos = [p1, p2, p3, p4]
         let groups = [SimilarPhotoGroup(keeperID: p1.id, duplicateIDs: [p2.id], items: [p1, p2])]
         let ledger = SavingsLedger(pendingBytes: 1_840_000_000, confirmedBytes: 4_320_000_000)
-
         let tab: Int
-        let seg: PhotosSegment = .triage
-        let sheet: ActiveCompressionSheet?
+        let sheet: ActiveSheet?
         switch screen {
         case "hero":
             tab = 0
-            sheet = .preview(PreviewComparisonContext(id: "demo-hero", title: "Coastal Trail 4K HDR", originalURL: nil, compressedURL: nil, originalBytes: 842_000_000, compressedBytes: 118_400_000, presetLabel: CompressionPreset.balanced1080p.displayName, isSamplePreview: true))
+            sheet = .preview(originalURL: nil, savedURL: nil, originalBytes: 842_000_000, outputBytes: 118_400_000, kind: .video, label: "Coastal Trail 4K HDR", wasHDRPreserved: true, isDemoSample: true, receipt: nil)
         case "trust": tab = 2; sheet = nil
         case "triage": tab = 1; sheet = nil
         case "verified": tab = 0; sheet = makeVerifiedSheet(captionOSAvailable: captionOSAvailable)
         default: tab = 0; sheet = nil
         }
-        return Snapshot(videos: videos, photos: photos, similarGroups: groups, ledger: ledger, activeTab: tab, photosSegment: seg, activeSheet: sheet)
+        return Snapshot(videos: videos, photos: photos, similarGroups: groups, ledger: ledger, activeTab: tab, photosSegment: .triage, activeSheet: sheet)
     }
 
-    static func makeVerifiedSheet(captionOSAvailable: Bool) -> ActiveCompressionSheet? {
+    static func makeVerifiedSheet(captionOSAvailable: Bool) -> ActiveSheet? {
         let date = Date(timeIntervalSince1970: 1_766_500_000)
         let coord = Coordinate2D(latitude: 37.7749, longitude: -122.4194)
         let src = SourceMediaDescriptor(assetID: "demo-v1", kind: .video, originalBytes: 842_000_000, durationSeconds: 142, videoTrackCount: 1, audioTrackCount: 1, creationDate: date, location: coord, caption: nil)
         let saved = SavedAssetDescriptor(assetID: "demo-v1-out", existsLocally: true, isPlayableOrDecodable: true, outputBytes: 118_400_000, durationSeconds: 142, videoTrackCount: 1, playableAudioTrackCount: 1, creationDate: date, location: coord, caption: nil)
-        guard case let .passed(receipt) = PostSaveVerifier.verify(source: src, saved: saved, expectation: EncodeExpectation(preserveGPS: true, verifyCaption: false)) else { return nil }
-        return .postSaveVerification(PostSaveVerificationContext(id: receipt.savedAssetID, title: "Coastal Trail 4K HDR", receipt: receipt, originalBytes: src.originalBytes, outputBytes: saved.outputBytes, hasAudio: true, hadCreationDate: true, preserveGPS: true, hadLocation: true, hadAlbumsOrFavorite: true, captionVerifiedOnOS: captionOSAvailable))
+        guard case let .passed(receipt) = PostSaveVerifier.verify(source: src, saved: saved, expectation: EncodeExpectation(preserveGPS: true, verifyCaption: captionOSAvailable)) else { return nil }
+        return .verification(receipt: receipt, inspection: SavedAssetInspection(descriptor: saved, favoriteMatched: true, albumsMatched: true, colorPreserved: true))
     }
 }
 #endif
