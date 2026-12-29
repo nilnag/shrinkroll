@@ -103,3 +103,163 @@ public enum BitrateCalculator: Sendable {
         return .exceededCap(actualBytes: actualBytes, targetCapBytes: targetCapBytes)
     }
 }
+
+/// Supported video codecs for Shrinkroll exports.
+public enum VideoCodec: String, Sendable, CaseIterable, Codable, Equatable {
+    case hevc
+    case h264
+
+    public var displayName: String {
+        switch self {
+        case .hevc: return "HEVC"
+        case .h264: return "H.264"
+        }
+    }
+}
+
+/// Resolution ceiling and bitrate defaults for a compression preset and codec pairing.
+public struct PresetEncodeProfile: Sendable, Equatable {
+    public let preset: CompressionPreset
+    public let maxLongEdgePixels: Int?
+    public let defaultVideoBitrateBps: Int?
+    public let defaultAudioBitrateBps: Int
+
+    public init(
+        preset: CompressionPreset,
+        maxLongEdgePixels: Int?,
+        defaultVideoBitrateBps: Int?,
+        defaultAudioBitrateBps: Int
+    ) {
+        self.preset = preset
+        self.maxLongEdgePixels = maxLongEdgePixels
+        self.defaultVideoBitrateBps = defaultVideoBitrateBps
+        self.defaultAudioBitrateBps = defaultAudioBitrateBps
+    }
+
+    /// Returns `true` when encoding HDR source media with the selected codec will convert HDR to SDR.
+    public func requiresHDRToSDRWarning(sourceIsHDR: Bool, codec: VideoCodec) -> Bool {
+        sourceIsHDR && codec == .h264
+    }
+}
+
+extension CompressionPreset {
+    /// Returns the encoding profile (resolution ceiling and bitrate defaults) for the given codec.
+    public func encodeProfile(for codec: VideoCodec) -> PresetEncodeProfile {
+        switch self {
+        case .chat10MB:
+            return PresetEncodeProfile(
+                preset: self,
+                maxLongEdgePixels: 1280,
+                defaultVideoBitrateBps: nil,
+                defaultAudioBitrateBps: BitrateCalculator.defaultAudioBitrateBps
+            )
+        case .email25MB:
+            return PresetEncodeProfile(
+                preset: self,
+                maxLongEdgePixels: 1920,
+                defaultVideoBitrateBps: nil,
+                defaultAudioBitrateBps: BitrateCalculator.defaultAudioBitrateBps
+            )
+        case .balanced1080p:
+            return PresetEncodeProfile(
+                preset: self,
+                maxLongEdgePixels: 1920,
+                defaultVideoBitrateBps: codec == .hevc ? 4_500_000 : 7_500_000,
+                defaultAudioBitrateBps: 128_000
+            )
+        case .maxSave720p:
+            return PresetEncodeProfile(
+                preset: self,
+                maxLongEdgePixels: 1280,
+                defaultVideoBitrateBps: codec == .hevc ? 2_000_000 : 3_200_000,
+                defaultAudioBitrateBps: 96_000
+            )
+        }
+    }
+}
+
+/// Formats byte counts strictly in base-10 SI decimal units (`1 KB = 1_000 B`, `1 MB = 1_000_000 B`, etc.).
+public enum DecimalByteFormatter: Sendable {
+    public static let bytesPerKB: Int64 = 1_000
+    public static let bytesPerMB: Int64 = 1_000_000
+    public static let bytesPerGB: Int64 = 1_000_000_000
+    public static let bytesPerTB: Int64 = 1_000_000_000_000
+
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+
+    /// Formats `bytes` with explicit decimal units (never ambiguous binary MiB/GiB).
+    /// Negative values are formatted with a leading `-` without trapping on `Int64.min`.
+    public static func format(_ bytes: Int64) -> String {
+        let sign = bytes < 0 ? "-" : ""
+        let magnitude = bytes.magnitude
+
+        if magnitude < UInt64(bytesPerKB) {
+            return "\(sign)\(magnitude) B"
+        }
+
+        let kb = Double(magnitude) / Double(bytesPerKB)
+        if magnitude < UInt64(bytesPerMB), (kb * 10.0).rounded() < 10_000.0 {
+            return sign + String(format: "%.1f KB", locale: posixLocale, kb)
+        }
+
+        let mb = Double(magnitude) / Double(bytesPerMB)
+        if magnitude < UInt64(bytesPerGB), (mb * 10.0).rounded() < 10_000.0 {
+            return sign + String(format: "%.1f MB", locale: posixLocale, mb)
+        }
+
+        let gb = Double(magnitude) / Double(bytesPerGB)
+        if magnitude < UInt64(bytesPerTB), (gb * 100.0).rounded() < 100_000.0 {
+            return sign + String(format: "%.2f GB", locale: posixLocale, gb)
+        }
+
+        let tb = Double(magnitude) / Double(bytesPerTB)
+        return sign + String(format: "%.2f TB", locale: posixLocale, tb)
+    }
+}
+
+/// Validated time range within a source media item.
+public struct TrimRange: Sendable, Equatable, Codable {
+    public let startSeconds: TimeInterval
+    public let endSeconds: TimeInterval
+
+    public var durationSeconds: TimeInterval {
+        endSeconds - startSeconds
+    }
+
+    /// Creates a validated trim range within `0...sourceDuration`.
+    /// Returns `nil` for non-finite values, negative `startSeconds`, `endSeconds <= startSeconds`, or `endSeconds > sourceDuration`.
+    public init?(startSeconds: TimeInterval, endSeconds: TimeInterval, sourceDuration: TimeInterval) {
+        guard startSeconds.isFinite,
+              endSeconds.isFinite,
+              sourceDuration.isFinite,
+              sourceDuration > 0,
+              startSeconds >= 0,
+              endSeconds > startSeconds,
+              endSeconds <= sourceDuration
+        else {
+            return nil
+        }
+        self.startSeconds = startSeconds
+        self.endSeconds = endSeconds
+    }
+
+    /// Returns a range starting at `0` clamped to `min(maxDuration, sourceDuration)`, or `nil` if inputs are invalid.
+    public static func clampToMaxDuration(
+        maxDuration: TimeInterval,
+        sourceDuration: TimeInterval
+    ) -> TrimRange? {
+        guard maxDuration.isFinite,
+              sourceDuration.isFinite,
+              maxDuration > 0,
+              sourceDuration > 0
+        else {
+            return nil
+        }
+        let clampedEnd = min(maxDuration, sourceDuration)
+        return TrimRange(
+            startSeconds: 0,
+            endSeconds: clampedEnd,
+            sourceDuration: sourceDuration
+        )
+    }
+}
