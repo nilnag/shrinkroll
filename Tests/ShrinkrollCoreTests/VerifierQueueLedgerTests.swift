@@ -124,6 +124,15 @@ final class VerifierQueueLedgerTests: XCTestCase {
             expectation: EncodeExpectation(trimRange: nil, targetCapBytes: 25_000_000, preserveGPS: true, verifyCaption: true)
         )
         XCTAssertEqual(untrimmedShort, .failed(reasons: [.durationDrift(actualSeconds: 10.0, expectedSeconds: 120.0)]))
+
+        // Trim range strictly past source duration fails closed (no 0.5s tolerance on selection bounds).
+        let outOfBoundsTrim = TrimRange(startSeconds: 30.1, endSeconds: 30.4, sourceDuration: 40.0)!
+        let oobOutcome = PostSaveVerifier.verify(
+            source: sampleSource(durationSeconds: 30.0),
+            saved: sampleSaved(durationSeconds: 0.3),
+            expectation: EncodeExpectation(trimRange: outOfBoundsTrim, targetCapBytes: 25_000_000, preserveGPS: true, verifyCaption: true)
+        )
+        XCTAssertEqual(oobOutcome, .failed(reasons: [.invalidDuration]))
     }
 
     func testPostSaveVerifierFailsClosedOnIdentityTracksDurationGPSAndMetadata() {
@@ -328,6 +337,106 @@ final class VerifierQueueLedgerTests: XCTestCase {
         // Resolve defective copy.
         try reloaded.resolveDefectiveCopy(for: "a-def", requeue: false)
         XCTAssertNil(reloaded.items["a-def"])
+    }
+
+    func testQueueRejectsNonFiniteSourceMetadataWhilePreservingHealthyPersistenceAndAllowsPhotos() throws {
+        var machine = BatchQueueStateMachine()
+        let healthy = sampleJob(assetID: "healthy")
+        XCTAssertEqual(machine.enqueue(job: healthy, now: baseDate), .enqueued)
+
+        let badJobs: [CompressionJobSpec] = [
+            CompressionJobSpec(preset: .email25MB, codec: .hevc, source: sampleSource(assetID: "nan-dur", durationSeconds: .nan), expectation: EncodeExpectation()),
+            CompressionJobSpec(preset: .email25MB, codec: .hevc, source: sampleSource(assetID: "pinf-dur", durationSeconds: .infinity), expectation: EncodeExpectation()),
+            CompressionJobSpec(preset: .email25MB, codec: .hevc, source: sampleSource(assetID: "ninf-dur", durationSeconds: -.infinity), expectation: EncodeExpectation()),
+            CompressionJobSpec(preset: .email25MB, codec: .hevc, source: sampleSource(assetID: "zero-dur", durationSeconds: 0), expectation: EncodeExpectation()),
+            CompressionJobSpec(
+                preset: .email25MB,
+                codec: .hevc,
+                source: sampleSource(assetID: "nan-lat", location: Coordinate2D(latitude: .nan, longitude: 0)),
+                expectation: EncodeExpectation()
+            ),
+            CompressionJobSpec(
+                preset: .email25MB,
+                codec: .hevc,
+                source: sampleSource(assetID: "empty-id", durationSeconds: 10),
+                expectation: EncodeExpectation()
+            ),
+        ].filter { !$0.originalAssetID.isEmpty }
+        // Verify empty ID explicitly too.
+        let emptyIDJob = CompressionJobSpec(preset: .email25MB, codec: .hevc, source: sampleSource(assetID: ""), expectation: EncodeExpectation())
+        XCTAssertEqual(machine.enqueue(job: emptyIDJob, now: baseDate), .rejectedInvalidJob)
+
+        for bad in badJobs where bad.originalAssetID != "empty-id" {
+            XCTAssertEqual(machine.enqueue(job: bad, now: baseDate), .rejectedInvalidJob, "Expected reject for \(bad.originalAssetID)")
+            XCTAssertNil(machine.items[bad.originalAssetID])
+        }
+
+        // Photos with nil duration & nil location remain valid.
+        let photoJob = CompressionJobSpec(
+            preset: .balanced1080p,
+            codec: .hevc,
+            source: sampleSource(assetID: "photo-1", kind: .photo, durationSeconds: nil, videoTrackCount: 0, audioTrackCount: 0, location: nil),
+            expectation: EncodeExpectation()
+        )
+        XCTAssertEqual(machine.enqueue(job: photoJob, now: baseDate), .enqueued)
+
+        let tmpURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("shrinkroll-queue-srcval-\(UUID().uuidString)")
+            .appendingPathComponent("queue.json")
+        defer { try? FileManager.default.removeItem(at: tmpURL.deletingLastPathComponent()) }
+        let store = QueuePersistenceStore(fileURL: tmpURL)
+        try store.save(machine)
+        XCTAssertEqual(try store.load(), machine)
+    }
+
+    func testQueueEnforcesPlaceholderBindingAndRejectsForgedTrimOrSavingsReceipt() throws {
+        var machine = BatchQueueStateMachine()
+        let trimA = TrimRange(startSeconds: 0, endSeconds: 10, sourceDuration: 60)!
+        let trimB = TrimRange(startSeconds: 10, endSeconds: 30, sourceDuration: 60)!
+        machine.enqueue(job: sampleJob(assetID: "a1", durationSeconds: 60, trimRange: trimA), now: baseDate)
+        try machine.transition("a1", to: .encoding(progress: 1.0), now: baseDate)
+        try machine.transition("a1", to: .savingToPhotos(placeholderAssetID: "S"), now: baseDate)
+
+        // Switching from known placeholder S to T must throw without mutating.
+        XCTAssertThrowsError(try machine.transition("a1", to: .verifyingSavedAsset(savedAssetID: "T"), now: baseDate))
+        XCTAssertEqual(machine.items["a1"]?.state, .savingToPhotos(placeholderAssetID: "S"))
+
+        // Same enforcement after recovery into interruptedDuringSave.
+        _ = machine.recoverOnLaunch(now: baseDate.addingTimeInterval(1))
+        XCTAssertEqual(machine.items["a1"]?.state, .interruptedDuringSave(placeholderAssetID: "S"))
+        XCTAssertThrowsError(try machine.transition("a1", to: .verifyingSavedAsset(savedAssetID: "T"), now: baseDate))
+        XCTAssertEqual(machine.items["a1"]?.state, .interruptedDuringSave(placeholderAssetID: "S"))
+
+        // Receipt verified for trimA cannot decode/load against a job with trimB.
+        let outcome = PostSaveVerifier.verify(
+            source: sampleSource(assetID: "a1", originalBytes: 100, durationSeconds: 60),
+            saved: sampleSaved(assetID: "S", outputBytes: 40, durationSeconds: 10),
+            expectation: EncodeExpectation(trimRange: trimA, targetCapBytes: 25_000_000, preserveGPS: true, verifyCaption: true)
+        )
+        guard case let .passed(receiptA) = outcome else {
+            return XCTFail("Expected valid receipt for trimA")
+        }
+        let mismatchedJob = sampleJob(assetID: "a1", durationSeconds: 60, trimRange: trimB)
+        let badRecord = QueueItemRecord(id: "a1", job: mismatchedJob, state: .readyForDeletePrompt(receipt: receiptA), updatedAt: baseDate)
+        let badMachine = BatchQueueStateMachine(items: ["a1": badRecord], orderedIDs: ["a1"])
+        XCTAssertTrue(badMachine.items.isEmpty)
+
+        // Receipt JSON with impossible savings (101 >= 100 originalBytes) must fail decode.
+        var validMachine = BatchQueueStateMachine()
+        let job100 = CompressionJobSpec(
+            preset: .email25MB,
+            codec: .hevc,
+            source: sampleSource(assetID: "a1", originalBytes: 100, durationSeconds: 60),
+            expectation: EncodeExpectation(trimRange: trimA, targetCapBytes: 25_000_000, preserveGPS: true, verifyCaption: true)
+        )
+        validMachine.enqueue(job: job100, now: baseDate)
+        try validMachine.transition("a1", to: .encoding(progress: 1.0), now: baseDate)
+        try validMachine.transition("a1", to: .savingToPhotos(placeholderAssetID: "S"), now: baseDate)
+        try validMachine.transition("a1", to: .verifyingSavedAsset(savedAssetID: "S"), now: baseDate)
+        _ = try validMachine.verifyAndAdvance(for: "a1", saved: sampleSaved(assetID: "S", outputBytes: 40, durationSeconds: 10), now: baseDate)
+        let encoded = try JSONEncoder().encode(validMachine)
+        let tampered = String(decoding: encoded, as: UTF8.self).replacingOccurrences(of: "\"savedBytes\":60", with: "\"savedBytes\":101")
+        XCTAssertThrowsError(try JSONDecoder().decode(BatchQueueStateMachine.self, from: Data(tampered.utf8)))
     }
 
     func testQueueAndLedgerRejectCorruptJSON() throws {

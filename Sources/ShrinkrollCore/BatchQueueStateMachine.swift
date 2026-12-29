@@ -10,6 +10,33 @@ public struct CompressionJobSpec: Sendable, Equatable, Codable {
     public var originalAssetID: String { source.assetID }
     public var wasTrimmed: Bool { expectation.wasTrimmed }
 
+    /// Rejects non-finite durations/coordinates, empty IDs, non-positive sizes, and out-of-bounds trim ranges
+    /// so persisted queue JSON can never become unencodable.
+    public var isValidForPersistence: Bool {
+        guard !source.assetID.isEmpty, source.originalBytes > 0 else {
+            return false
+        }
+        if let duration = source.durationSeconds, !(duration.isFinite && duration > 0) {
+            return false
+        }
+        if let location = source.location, !location.isValid {
+            return false
+        }
+        if let trim = expectation.trimRange {
+            guard trim.startSeconds.isFinite,
+                  trim.endSeconds.isFinite,
+                  trim.startSeconds >= 0,
+                  trim.endSeconds > trim.startSeconds
+            else {
+                return false
+            }
+            if let duration = source.durationSeconds, trim.endSeconds > duration {
+                return false
+            }
+        }
+        return true
+    }
+
     public init(
         preset: CompressionPreset,
         codec: VideoCodec,
@@ -62,6 +89,7 @@ public enum EnqueueResult: Sendable, Equatable {
     case enqueued
     case reEnqueued
     case ignoredAlreadyInFlight
+    case rejectedInvalidJob
 }
 
 public enum QueueTransitionError: Error, Sendable, Equatable {
@@ -169,6 +197,9 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
 
     @discardableResult
     public mutating func enqueue(job: CompressionJobSpec, now: Date = Date()) -> EnqueueResult {
+        guard job.isValidForPersistence else {
+            return .rejectedInvalidJob
+        }
         let id = job.originalAssetID
         guard !id.isEmpty else {
             return .ignoredAlreadyInFlight
@@ -487,12 +518,18 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
             where placeholder == nextPlaceholder:
             return next
 
-        case (.savingToPhotos, .verifyingSavedAsset(let savedAssetID)),
-             (.interruptedDuringSave, .verifyingSavedAsset(let savedAssetID)):
+        case (.savingToPhotos(let placeholder), .verifyingSavedAsset(let savedAssetID)),
+             (.interruptedDuringSave(let placeholder), .verifyingSavedAsset(let savedAssetID)):
             guard !savedAssetID.isEmpty, savedAssetID != id else {
                 throw QueueTransitionError.invalidTransition(
                     from: current,
                     action: "verifyingSavedAsset(invalidSavedAssetID)"
+                )
+            }
+            if let placeholder, savedAssetID != placeholder {
+                throw QueueTransitionError.invalidTransition(
+                    from: current,
+                    action: "verifyingSavedAsset(placeholderMismatch)"
                 )
             }
             return next
@@ -515,6 +552,9 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
     }
 
     private static func isValidRecordState(_ record: QueueItemRecord) -> Bool {
+        guard record.job.isValidForPersistence else {
+            return false
+        }
         switch record.state {
         case .idle, .scanning, .queued, .saveFailed, .interruptedForRestart:
             return true
@@ -532,7 +572,11 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
 
         case let .readyForDeletePrompt(receipt):
             return receipt.originalAssetID == record.id
+                && receipt.savedAssetID != record.id
                 && receipt.wasTrimmed == record.job.wasTrimmed
+                && receipt.verifiedTrimRange == record.job.expectation.trimRange
+                && receipt.savedBytes > 0
+                && receipt.savedBytes < record.job.source.originalBytes
 
         case let .completed(savedBytes, keptBoth):
             return savedBytes >= 0 && (!keptBoth || savedBytes == 0)
@@ -548,6 +592,9 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
                 return receipt.originalAssetID == record.id
                     && receipt.savedAssetID == savedAssetID
                     && receipt.wasTrimmed == record.job.wasTrimmed
+                    && receipt.verifiedTrimRange == record.job.expectation.trimRange
+                    && receipt.savedBytes > 0
+                    && receipt.savedBytes < record.job.source.originalBytes
             }
             return true
         }

@@ -161,6 +161,7 @@ public struct VerifiedSaveReceipt: Sendable, Equatable, Codable {
     public let savedAssetID: String
     public let savedBytes: Int64
     public let wasTrimmed: Bool
+    public let verifiedTrimRange: TrimRange?
     public let defaultAction: PostSaveDefaultAction
     public let trimmedFootageWarning: String?
 
@@ -169,6 +170,7 @@ public struct VerifiedSaveReceipt: Sendable, Equatable, Codable {
         case savedAssetID
         case savedBytes
         case wasTrimmed
+        case verifiedTrimRange
         case defaultAction
         case trimmedFootageWarning
     }
@@ -178,6 +180,7 @@ public struct VerifiedSaveReceipt: Sendable, Equatable, Codable {
         savedAssetID: String,
         savedBytes: Int64,
         wasTrimmed: Bool,
+        verifiedTrimRange: TrimRange?,
         defaultAction: PostSaveDefaultAction,
         trimmedFootageWarning: String?
     ) {
@@ -185,6 +188,7 @@ public struct VerifiedSaveReceipt: Sendable, Equatable, Codable {
         self.savedAssetID = savedAssetID
         self.savedBytes = savedBytes
         self.wasTrimmed = wasTrimmed
+        self.verifiedTrimRange = verifiedTrimRange
         self.defaultAction = defaultAction
         self.trimmedFootageWarning = trimmedFootageWarning
     }
@@ -195,6 +199,7 @@ public struct VerifiedSaveReceipt: Sendable, Equatable, Codable {
         let savedAssetID = try container.decode(String.self, forKey: .savedAssetID)
         let savedBytes = try container.decode(Int64.self, forKey: .savedBytes)
         let wasTrimmed = try container.decode(Bool.self, forKey: .wasTrimmed)
+        let verifiedTrimRange = try container.decodeIfPresent(TrimRange.self, forKey: .verifiedTrimRange)
         let defaultAction = try container.decode(PostSaveDefaultAction.self, forKey: .defaultAction)
         let trimmedFootageWarning = try container.decodeIfPresent(String.self, forKey: .trimmedFootageWarning)
 
@@ -207,6 +212,7 @@ public struct VerifiedSaveReceipt: Sendable, Equatable, Codable {
               !savedAssetID.isEmpty,
               originalAssetID != savedAssetID,
               savedBytes > 0,
+              wasTrimmed == (verifiedTrimRange != nil),
               defaultAction == expectedAction,
               warningValid
         else {
@@ -222,6 +228,7 @@ public struct VerifiedSaveReceipt: Sendable, Equatable, Codable {
         self.savedAssetID = savedAssetID
         self.savedBytes = savedBytes
         self.wasTrimmed = wasTrimmed
+        self.verifiedTrimRange = verifiedTrimRange
         self.defaultAction = defaultAction
         self.trimmedFootageWarning = trimmedFootageWarning
     }
@@ -232,6 +239,7 @@ public struct VerifiedSaveReceipt: Sendable, Equatable, Codable {
         try container.encode(savedAssetID, forKey: .savedAssetID)
         try container.encode(savedBytes, forKey: .savedBytes)
         try container.encode(wasTrimmed, forKey: .wasTrimmed)
+        try container.encodeIfPresent(verifiedTrimRange, forKey: .verifiedTrimRange)
         try container.encode(defaultAction, forKey: .defaultAction)
         try container.encodeIfPresent(trimmedFootageWarning, forKey: .trimmedFootageWarning)
     }
@@ -298,7 +306,7 @@ public enum PostSaveVerifier: Sendable {
                        trim.endSeconds.isFinite,
                        trim.startSeconds >= 0,
                        trim.endSeconds > trim.startSeconds,
-                       trim.endSeconds <= sourceDuration + maxDurationDriftSeconds
+                       trim.endSeconds <= sourceDuration
                     {
                         expectedDuration = trim.durationSeconds
                     } else {
@@ -381,6 +389,7 @@ public enum PostSaveVerifier: Sendable {
             savedAssetID: saved.assetID,
             savedBytes: savedBytes,
             wasTrimmed: expectation.wasTrimmed,
+            verifiedTrimRange: expectation.trimRange,
             defaultAction: defaultAction,
             trimmedFootageWarning: warning
         )
