@@ -366,6 +366,53 @@ final class VerifierQueueLedgerTests: XCTestCase {
         let emptyIDJob = CompressionJobSpec(preset: .email25MB, codec: .hevc, source: sampleSource(assetID: ""), expectation: EncodeExpectation())
         XCTAssertEqual(machine.enqueue(job: emptyIDJob, now: baseDate), .rejectedInvalidJob)
 
+        // Verify non-finite source.creationDate values are rejected by enqueue, init, and decode.
+        for (label, badDate) in [
+            ("nan-date", Date(timeIntervalSinceReferenceDate: .nan)),
+            ("pinf-date", Date(timeIntervalSinceReferenceDate: .infinity)),
+            ("ninf-date", Date(timeIntervalSinceReferenceDate: -.infinity)),
+        ] {
+            let badDateJob = CompressionJobSpec(
+                preset: .email25MB,
+                codec: .hevc,
+                source: sampleSource(assetID: label, creationDate: badDate),
+                expectation: EncodeExpectation()
+            )
+            XCTAssertEqual(machine.enqueue(job: badDateJob, now: baseDate), .rejectedInvalidJob, "Expected reject for \(label)")
+            let constructed = BatchQueueStateMachine(
+                items: [label: QueueItemRecord(id: label, job: badDateJob, state: .queued, updatedAt: baseDate)],
+                orderedIDs: [label]
+            )
+            XCTAssertTrue(constructed.items.isEmpty, "Expected init to drop \(label)")
+            let enc = JSONEncoder()
+            enc.dateEncodingStrategy = .custom { date, encoder in
+                var container = encoder.singleValueContainer()
+                if date.timeIntervalSinceReferenceDate.isFinite {
+                    try container.encode(date.timeIntervalSinceReferenceDate)
+                } else {
+                    try container.encode(String(describing: date.timeIntervalSinceReferenceDate))
+                }
+            }
+            let dec = JSONDecoder()
+            dec.dateDecodingStrategy = .custom { decoder in
+                let container = try decoder.singleValueContainer()
+                if let val = try? container.decode(Double.self) {
+                    return Date(timeIntervalSinceReferenceDate: val)
+                }
+                let text = try container.decode(String.self)
+                if text == "nan" { return Date(timeIntervalSinceReferenceDate: .nan) }
+                if text == "inf" { return Date(timeIntervalSinceReferenceDate: .infinity) }
+                return Date(timeIntervalSinceReferenceDate: -.infinity)
+            }
+            let rawQueue = ["items": [label: QueueItemRecord(id: label, job: badDateJob, state: .queued, updatedAt: baseDate)]]
+            let rawData = try enc.encode(rawQueue)
+            let obj = try JSONSerialization.jsonObject(with: rawData) as! [String: Any]
+            var full = obj
+            full["orderedIDs"] = [label]
+            let fullData = try JSONSerialization.data(withJSONObject: full)
+            XCTAssertThrowsError(try dec.decode(BatchQueueStateMachine.self, from: fullData), "Expected decode to reject \(label)")
+        }
+
         for bad in badJobs where bad.originalAssetID != "empty-id" {
             XCTAssertEqual(machine.enqueue(job: bad, now: baseDate), .rejectedInvalidJob, "Expected reject for \(bad.originalAssetID)")
             XCTAssertNil(machine.items[bad.originalAssetID])
@@ -437,6 +484,27 @@ final class VerifierQueueLedgerTests: XCTestCase {
         let encoded = try JSONEncoder().encode(validMachine)
         let tampered = String(decoding: encoded, as: UTF8.self).replacingOccurrences(of: "\"savedBytes\":60", with: "\"savedBytes\":101")
         XCTAssertThrowsError(try JSONDecoder().decode(BatchQueueStateMachine.self, from: Data(tampered.utf8)))
+
+        // Completed savings must stay strictly below originalBytes (100) when keptBoth == false.
+        let job100Only = CompressionJobSpec(
+            preset: .email25MB,
+            codec: .hevc,
+            source: sampleSource(assetID: "c1", originalBytes: 100, durationSeconds: 60),
+            expectation: EncodeExpectation(trimRange: trimA, targetCapBytes: 25_000_000, preserveGPS: true, verifyCaption: true)
+        )
+        for badSaved in [Int64(100), Int64(101)] {
+            let badRec = QueueItemRecord(id: "c1", job: job100Only, state: .completed(savedBytes: badSaved, keptBoth: false), updatedAt: baseDate)
+            XCTAssertTrue(BatchQueueStateMachine(items: ["c1": badRec], orderedIDs: ["c1"]).items.isEmpty)
+            let badJSON = try JSONEncoder().encode(["c1": badRec])
+            var dict = try JSONSerialization.jsonObject(with: badJSON) as! [String: Any]
+            let wrapped: [String: Any] = ["items": dict, "orderedIDs": ["c1"]]
+            dict.removeAll()
+            let wrappedData = try JSONSerialization.data(withJSONObject: wrapped)
+            XCTAssertThrowsError(try JSONDecoder().decode(BatchQueueStateMachine.self, from: wrappedData))
+        }
+        let okKeptBoth = QueueItemRecord(id: "c1", job: job100Only, state: .completed(savedBytes: 0, keptBoth: true), updatedAt: baseDate)
+        let okSaved99 = QueueItemRecord(id: "c2", job: CompressionJobSpec(preset: .email25MB, codec: .hevc, source: sampleSource(assetID: "c2", originalBytes: 100, durationSeconds: 60), expectation: EncodeExpectation(trimRange: trimA, targetCapBytes: 25_000_000, preserveGPS: true, verifyCaption: true)), state: .completed(savedBytes: 99, keptBoth: false), updatedAt: baseDate)
+        XCTAssertEqual(BatchQueueStateMachine(items: ["c1": okKeptBoth, "c2": okSaved99], orderedIDs: ["c1", "c2"]).items.count, 2)
     }
 
     func testQueueAndLedgerRejectCorruptJSON() throws {

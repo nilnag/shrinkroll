@@ -22,6 +22,11 @@ public struct CompressionJobSpec: Sendable, Equatable, Codable {
         if let location = source.location, !location.isValid {
             return false
         }
+        if let creationDate = source.creationDate,
+           !creationDate.timeIntervalSinceReferenceDate.isFinite
+        {
+            return false
+        }
         if let trim = expectation.trimRange {
             guard trim.startSeconds.isFinite,
                   trim.endSeconds.isFinite,
@@ -552,7 +557,9 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
     }
 
     private static func isValidRecordState(_ record: QueueItemRecord) -> Bool {
-        guard record.job.isValidForPersistence else {
+        guard record.job.isValidForPersistence,
+              record.updatedAt.timeIntervalSinceReferenceDate.isFinite
+        else {
             return false
         }
         switch record.state {
@@ -579,7 +586,9 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
                 && receipt.savedBytes < record.job.source.originalBytes
 
         case let .completed(savedBytes, keptBoth):
-            return savedBytes >= 0 && (!keptBoth || savedBytes == 0)
+            return savedBytes >= 0
+                && savedBytes < record.job.source.originalBytes
+                && (!keptBoth || savedBytes == 0)
 
         case let .interruptedBetweenSaveAndDelete(savedAssetID, originalAssetID, receipt):
             guard !savedAssetID.isEmpty,
