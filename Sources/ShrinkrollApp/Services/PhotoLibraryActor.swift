@@ -137,12 +137,12 @@ public actor PhotoLibraryActor {
         }
     }
 
-    public func resolveLocalVideoURL(
+    public func resolveLocalVideoURLWithRevision(
         assetID: String,
         allowNetwork: Bool,
         expectedFingerprint: String? = nil,
         onRequestID: (@Sendable (PHImageRequestID) -> Void)? = nil
-    ) async throws -> URL {
+    ) async throws -> (url: URL, revisionFingerprint: String) {
         guard let asset = Self.fetchAsset(id: assetID) else { throw ShrinkrollServiceError.assetNotFound }
         let fingerprintBefore = Self.revisionFingerprint(for: asset)
         if let expectedFingerprint, !expectedFingerprint.isEmpty, fingerprintBefore != expectedFingerprint {
@@ -160,18 +160,42 @@ public actor PhotoLibraryActor {
             throw ShrinkrollServiceError.assetNotFoundOrChanged
         }
         let fingerprintAfter = Self.revisionFingerprint(for: assetAfter)
-        if let expectedFingerprint, !expectedFingerprint.isEmpty {
-            guard fingerprintAfter == expectedFingerprint else {
-                throw ShrinkrollServiceError.assetNotFoundOrChanged
-            }
-        } else if !allowNetwork && fingerprintAfter != fingerprintBefore {
+        guard let validated = SafetyGuards.validateResolvedRevision(
+            expectedFingerprint: expectedFingerprint,
+            fingerprintBefore: fingerprintBefore,
+            fingerprintAfter: fingerprintAfter
+        ) else {
             throw ShrinkrollServiceError.assetNotFoundOrChanged
         }
-        return url
+        return (url: url, revisionFingerprint: validated)
     }
-    public func resolveLocalImageData(assetID: String, allowNetwork: Bool, onRequestID: (@Sendable (PHImageRequestID) -> Void)? = nil) async throws -> Data {
+
+    public func resolveLocalVideoURL(
+        assetID: String,
+        allowNetwork: Bool,
+        expectedFingerprint: String? = nil,
+        onRequestID: (@Sendable (PHImageRequestID) -> Void)? = nil
+    ) async throws -> URL {
+        try await resolveLocalVideoURLWithRevision(
+            assetID: assetID,
+            allowNetwork: allowNetwork,
+            expectedFingerprint: expectedFingerprint,
+            onRequestID: onRequestID
+        ).url
+    }
+
+    public func resolveLocalImageData(
+        assetID: String,
+        allowNetwork: Bool,
+        expectedFingerprint: String? = nil,
+        onRequestID: (@Sendable (PHImageRequestID) -> Void)? = nil
+    ) async throws -> Data {
         guard let asset = Self.fetchAsset(id: assetID) else { throw ShrinkrollServiceError.assetNotFound }
-        return try await Self.runCancellableImageRequest(onRequestID: onRequestID) { finish in
+        let fingerprintBefore = Self.revisionFingerprint(for: asset)
+        if let expectedFingerprint, !expectedFingerprint.isEmpty, fingerprintBefore != expectedFingerprint {
+            throw ShrinkrollServiceError.assetNotFoundOrChanged
+        }
+        let data: Data = try await Self.runCancellableImageRequest(onRequestID: onRequestID) { finish in
             let opts = PHImageRequestOptions(); opts.version = .current; opts.deliveryMode = .highQualityFormat; opts.isNetworkAccessAllowed = allowNetwork; opts.isSynchronous = false
             return PHImageManager.default().requestImageDataAndOrientation(for: asset, options: opts) { data, _, _, info in
                 if (info?[PHImageCancelledKey] as? Bool) == true { finish(.failure(CancellationError())); return }
@@ -179,14 +203,32 @@ public actor PhotoLibraryActor {
                 finish(.failure(Self.resolveMediaError(info: info, allowNetwork: allowNetwork, isMissing: data == nil || data?.isEmpty == true, fallback: "Could not load image data from Photos.")))
             }
         }
+        guard let assetAfter = Self.fetchAsset(id: assetID) else {
+            throw ShrinkrollServiceError.assetNotFoundOrChanged
+        }
+        let fingerprintAfter = Self.revisionFingerprint(for: assetAfter)
+        guard SafetyGuards.validateResolvedRevision(
+            expectedFingerprint: expectedFingerprint,
+            fingerprintBefore: fingerprintBefore,
+            fingerprintAfter: fingerprintAfter
+        ) != nil else {
+            throw ShrinkrollServiceError.assetNotFoundOrChanged
+        }
+        return data
     }
 
-    public func probeResolvedVideo(url: URL, asset: VideoAssetItem) async throws -> VideoAssetItem {
+    public func probeResolvedVideo(url: URL, asset: VideoAssetItem, expectedFingerprint: String) async throws -> VideoAssetItem {
         try Task.checkCancellation()
+        guard !expectedFingerprint.isEmpty else {
+            throw ShrinkrollServiceError.assetNotFoundOrChanged
+        }
         guard let liveAssetBefore = Self.fetchAsset(id: asset.id) else {
             throw ShrinkrollServiceError.assetNotFoundOrChanged
         }
         let fingerprintBefore = Self.revisionFingerprint(for: liveAssetBefore)
+        guard fingerprintBefore == expectedFingerprint else {
+            throw ShrinkrollServiceError.assetNotFoundOrChanged
+        }
         guard let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init), fileSize > 0 else {
             throw ShrinkrollServiceError.invalidMedia("Resolved video file size could not be read.")
         }
@@ -198,11 +240,18 @@ public actor PhotoLibraryActor {
             throw ShrinkrollServiceError.assetNotFoundOrChanged
         }
         let fingerprintAfter = Self.revisionFingerprint(for: liveAssetAfter)
-        guard fingerprintBefore == fingerprintAfter else {
+        guard SafetyGuards.validateProbedRevision(
+            expectedFingerprint: expectedFingerprint,
+            fingerprintBeforeProbe: fingerprintBefore,
+            fingerprintAfterProbe: fingerprintAfter
+        ) else {
             throw ShrinkrollServiceError.assetNotFoundOrChanged
         }
         var updatedDescriptor = asset.descriptor
-        updatedDescriptor.isInCloud = false; updatedDescriptor.isHDR = probe.isHDR; updatedDescriptor.audioTrackCount = probe.audioTrackCount
+        updatedDescriptor.isInCloud = false
+        updatedDescriptor.isHDR = probe.isHDR
+        updatedDescriptor.hasUnknownHDRColorProfile = probe.isHDR && (probe.hdrTransferFunction == nil || probe.hdrTransferFunction?.hasSuffix("Unknown") == true)
+        updatedDescriptor.audioTrackCount = probe.audioTrackCount
         let modDate = Self.sanitizeDate(liveAssetAfter.modificationDate) ?? asset.modificationDate
         return VideoAssetItem(
             id: asset.id, creationDate: asset.creationDate, durationSeconds: duration,
@@ -524,13 +573,15 @@ public actor PhotoLibraryActor {
             ?? probe.localFileBytes.flatMap { $0 > 0 ? $0 : nil }
         let sub = asset.mediaSubtypes
         let modDate = sanitizeDate(asset.modificationDate)
+        let hasUnknownHDRProfile = probe.isHDR && (probe.hdrTransferFunction == nil || probe.hdrTransferFunction?.hasSuffix("Unknown") == true)
         let descriptor = MediaDescriptor(
             isSlowMotion: sub.contains(.videoHighFrameRate), isCinematic: sub.contains(.videoCinematic),
             isSpatialVideo: sub.contains(.spatialMedia), isLivePhoto: sub.contains(.photoLive),
             representsBurst: asset.representsBurst, isHidden: asset.isHidden,
             isEdited: resources.contains { $0.type == .adjustmentData || $0.type == .fullSizeVideo },
             isRawPlusJpegPair: false, audioTrackCount: probe.audioTrackCount,
-            isHDR: probe.isHDR, isInCloud: probe.isInCloud, isOnCellular: isOnCellular
+            isHDR: probe.isHDR, hasUnknownHDRColorProfile: hasUnknownHDRProfile,
+            isInCloud: probe.isInCloud, isOnCellular: isOnCellular
         )
         return VideoAssetItem(
             id: asset.localIdentifier, creationDate: sanitizeDate(asset.creationDate),

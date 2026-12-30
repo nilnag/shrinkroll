@@ -67,7 +67,7 @@ public enum MediaWarning: String, Sendable, Equatable, CaseIterable {
         case .multiTrackAudioMixdown:
             return "Compression mixes multiple audio tracks down to a single stereo AAC track, dropping spatial or alternate audio tracks."
         case .hdrToSDRConversion:
-            return "Encoding HDR video as H.264 converts it to standard dynamic range (SDR). Choose HEVC to keep HDR."
+            return "HDR video will be converted to SDR (BT.709) because H.264 is selected or this clip's HDR color profile cannot be preserved in HEVC."
         case .inCloudRequiresDownload:
             return "This video must be downloaded from iCloud before compression can start."
         case .inCloudCellularDownload:
@@ -88,6 +88,7 @@ public struct MediaDescriptor: Sendable, Equatable {
     public var isRawPlusJpegPair: Bool
     public var audioTrackCount: Int
     public var isHDR: Bool
+    public var hasUnknownHDRColorProfile: Bool
     public var isInCloud: Bool
     public var isOnCellular: Bool
 
@@ -102,6 +103,7 @@ public struct MediaDescriptor: Sendable, Equatable {
         isRawPlusJpegPair: Bool = false,
         audioTrackCount: Int = 0,
         isHDR: Bool = false,
+        hasUnknownHDRColorProfile: Bool = false,
         isInCloud: Bool = false,
         isOnCellular: Bool = false
     ) {
@@ -115,6 +117,7 @@ public struct MediaDescriptor: Sendable, Equatable {
         self.isRawPlusJpegPair = isRawPlusJpegPair
         self.audioTrackCount = audioTrackCount
         self.isHDR = isHDR
+        self.hasUnknownHDRColorProfile = hasUnknownHDRColorProfile
         self.isInCloud = isInCloud
         self.isOnCellular = isOnCellular
     }
@@ -163,7 +166,11 @@ public enum MediaEligibility: Sendable {
         if media.audioTrackCount > 1 { warnings.append(.multiTrackAudioMixdown) }
         if CompressionPreset.balanced1080p
             .encodeProfile(for: codec)
-            .requiresHDRToSDRWarning(sourceIsHDR: media.isHDR, codec: codec)
+            .requiresHDRToSDRWarning(
+                sourceIsHDR: media.isHDR,
+                codec: codec,
+                hasUnknownHDRColorProfile: media.hasUnknownHDRColorProfile
+            )
         {
             warnings.append(.hdrToSDRConversion)
         }

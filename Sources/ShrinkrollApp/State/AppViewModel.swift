@@ -74,6 +74,7 @@ final class AppViewModel {
     @ObservationIgnored var thumbnailOrder: [String] = []
     @ObservationIgnored var journalPlaceholders: [String: String] = [:]
     @ObservationIgnored var lastInspectionBySavedID: [String: SavedAssetInspection] = [:]
+    @ObservationIgnored var lastInspectionGenerationBySavedID: [String: UInt64] = [:]
     @ObservationIgnored var bulkDuplicateKeeperByID: [String: String] = [:]
     @ObservationIgnored var nonDurableSavedIDs: Set<String> = []
     @ObservationIgnored var libraryLoadGeneration: UInt64 = 0
@@ -201,20 +202,49 @@ final class AppViewModel {
                 lastErrorMessage = "This video is already within the \(selectedPreset.displayName) cap."; return
             }
             if case let .cannotFit(maxDur, target) = BitrateCalculator.calculate(durationSeconds: trimRange?.durationSeconds ?? video.durationSeconds, targetCapBytes: cap, hasAudio: video.audioTrackCount > 0, sourceBytes: video.knownByteSize) {
-                activeSheet = .trim(TrimPromptContext(id: video.id, title: videoDisplayTitle(video), sourceDuration: video.durationSeconds, maxDurationSeconds: maxDur, targetCapBytes: target, preset: selectedPreset)); return
+                activeSheet = .trim(TrimPromptContext(
+                    id: video.id, title: videoDisplayTitle(video),
+                    sourceDuration: video.durationSeconds, maxDurationSeconds: maxDur,
+                    targetCapBytes: target, preset: selectedPreset,
+                    codec: defaultCodec, preserveGPS: preserveGPS,
+                    resolvedVideo: video
+                )); return
             }
         }
-        var warnings = result.warnings
-        if video.isHDR, defaultCodec == .hevc, video.hasVerifiedTrackCounts,
-           (video.hdrTransferFunction == nil || video.hdrTransferFunction?.hasSuffix("Unknown") == true),
-           !warnings.contains(.hdrToSDRConversion)
-        {
-            warnings.append(.hdrToSDRConversion)
-        }
+        let warnings = result.warnings
         if !warnings.isEmpty {
-            activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(id: video.id, title: videoDisplayTitle(video), kind: .video, preset: selectedPreset, codec: defaultCodec, preserveGPS: self.preserveGPS, originalBytes: video.knownByteSize, warnings: warnings, trimRange: trimRange)); return
+            activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
+                id: video.id, title: videoDisplayTitle(video), kind: .video,
+                preset: selectedPreset, codec: defaultCodec, preserveGPS: self.preserveGPS,
+                originalBytes: video.knownByteSize, warnings: warnings, trimRange: trimRange,
+                reviewedRevisionFingerprint: video.sourceRevisionFingerprint
+            )); return
         }
-        startVideoCompression(assetID: video.id, preset: selectedPreset, codec: defaultCodec, preserveGPS: self.preserveGPS, trimRange: trimRange, allowNetwork: false, confirmedWarnings: [], resolvedLocalURL: nil, resolvedSourceFingerprint: nil)
+        startVideoCompression(
+            assetID: video.id, preset: selectedPreset, codec: defaultCodec, preserveGPS: self.preserveGPS,
+            trimRange: trimRange, allowNetwork: false, confirmedWarnings: [],
+            preloadedVideo: video, resolvedLocalURL: nil, resolvedSourceFingerprint: nil,
+            reviewedRevisionFingerprint: video.sourceRevisionFingerprint, resumedQueueAssetID: nil
+        )
+    }
+
+    func confirmTrimmedVideoCompression(context: TrimPromptContext, trimRange: TrimRange) {
+        lastErrorMessage = nil
+        activeSheet = nil
+        startVideoCompression(
+            assetID: context.id,
+            preset: context.preset,
+            codec: context.codec,
+            preserveGPS: context.preserveGPS,
+            trimRange: trimRange,
+            allowNetwork: false,
+            confirmedWarnings: context.confirmedWarnings,
+            preloadedVideo: context.resolvedVideo,
+            resolvedLocalURL: context.resolvedLocalURL,
+            resolvedSourceFingerprint: context.resolvedSourceFingerprint,
+            reviewedRevisionFingerprint: context.resolvedSourceFingerprint ?? context.resolvedVideo?.sourceRevisionFingerprint,
+            resumedQueueAssetID: context.resumedQueueAssetID
+        )
     }
 
     func prepareBatchVideoCompression(_ videoIDs: [String]) {
@@ -269,7 +299,12 @@ final class AppViewModel {
         lastErrorMessage = nil
         if routeExistingQueueRecordIfActive(assetID: photo.id) { return }
         let result = eligibility(for: photo); guard result.canCompress else { return }
-        activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(id: photo.id, title: photoDisplayTitle(photo), kind: .photo, preset: selectedPreset, codec: defaultCodec, preserveGPS: self.preserveGPS, originalBytes: photo.knownByteSize, warnings: result.warnings, trimRange: nil))
+        activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
+            id: photo.id, title: photoDisplayTitle(photo), kind: .photo,
+            preset: selectedPreset, codec: defaultCodec, preserveGPS: self.preserveGPS,
+            originalBytes: photo.knownByteSize, warnings: result.warnings, trimRange: nil,
+            reviewedRevisionFingerprint: photo.sourceRevisionFingerprint
+        ))
     }
 
     func startConfirmPendingEncode(_ c: PendingEncodeConfirmation) {
@@ -311,8 +346,8 @@ final class AppViewModel {
             isTaskCancelled: Task.isCancelled
         ) else { return }
 
-        let wantsDownload = c.warnings.contains(.inCloudRequiresDownload) && c.resolvedLocalURL == nil
-        if wantsDownload && !c.warnings.contains(.inCloudCellularDownload) {
+        let wantsDownload = (c.warnings.contains(.inCloudRequiresDownload) || c.confirmedWarnings.contains(.inCloudRequiresDownload)) && c.resolvedLocalURL == nil
+        if wantsDownload && !c.warnings.contains(.inCloudCellularDownload) && !c.confirmedWarnings.contains(.inCloudCellularDownload) {
             let latestStatus = await photoLibrary.checkCellularStatus()
             guard SafetyGuards.canProceedWithConfirmation(
                 confirmationID: c.confirmationID,
@@ -328,6 +363,7 @@ final class AppViewModel {
                     confirmedWarnings: c.confirmedWarnings,
                     resolvedLocalURL: c.resolvedLocalURL,
                     resolvedSourceFingerprint: c.resolvedSourceFingerprint,
+                    reviewedRevisionFingerprint: c.reviewedRevisionFingerprint,
                     resumedQueueAssetID: c.resumedQueueAssetID
                 ).addingCellularWarning()
                 activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
@@ -337,6 +373,7 @@ final class AppViewModel {
                     confirmedWarnings: policy.confirmedWarnings,
                     resolvedLocalURL: policy.resolvedLocalURL,
                     resolvedSourceFingerprint: policy.resolvedSourceFingerprint,
+                    reviewedRevisionFingerprint: policy.reviewedRevisionFingerprint,
                     resumedQueueAssetID: policy.resumedQueueAssetID
                 ))
                 return
@@ -350,26 +387,26 @@ final class AppViewModel {
             isTaskCancelled: Task.isCancelled
         ) else { return }
 
-        if let resumedID = c.resumedQueueAssetID,
-           case .interruptedForRestart = queue.items[resumedID]?.state
-        {
-            try? queue.restartInterrupted(for: resumedID)
-            try? queue.markSaveFailed(for: resumedID, reason: "Replaced by confirmed job.")
-            try? queue.removeItem(for: resumedID)
-            persistQueue()
-        }
-
         activeSheet = nil
+        let allConfirmedWarnings = c.confirmedWarnings.union(c.warnings)
         if c.kind == .video {
             startVideoCompression(
                 assetID: c.id, preset: c.preset, codec: c.codec, preserveGPS: c.preserveGPS,
                 trimRange: c.trimRange, allowNetwork: wantsDownload,
-                confirmedWarnings: c.confirmedWarnings.union(c.warnings),
+                confirmedWarnings: allConfirmedWarnings,
                 resolvedLocalURL: c.resolvedLocalURL,
-                resolvedSourceFingerprint: c.resolvedSourceFingerprint
+                resolvedSourceFingerprint: c.resolvedSourceFingerprint,
+                reviewedRevisionFingerprint: c.reviewedRevisionFingerprint,
+                resumedQueueAssetID: c.resumedQueueAssetID
             )
         } else {
-            startPhotoCompression(assetID: c.id, preset: c.preset, codec: c.codec, preserveGPS: c.preserveGPS, allowNetwork: wantsDownload)
+            startPhotoCompression(
+                assetID: c.id, preset: c.preset, codec: c.codec, preserveGPS: c.preserveGPS,
+                allowNetwork: wantsDownload,
+                confirmedWarnings: allConfirmedWarnings,
+                reviewedRevisionFingerprint: c.reviewedRevisionFingerprint,
+                resumedQueueAssetID: c.resumedQueueAssetID
+            )
         }
     }
 
@@ -499,7 +536,9 @@ final class AppViewModel {
         let fresh = await fetchInspection(for: record.job, savedID: receipt.savedAssetID, metaOverride: meta)
         let origOK = await photoLibrary.isAssetMatchingRevision(assetID: receipt.originalAssetID, expected: record.job.source)
         guard let fresh, let expectedSavedFP = fresh.sourceRevisionFingerprint, !expectedSavedFP.isEmpty else {
-            try? queue.markDeleteDeclined(for: receipt.originalAssetID); finishDecisionCleanup(for: receipt.originalAssetID)
+            let attemptToRetire = queue.items[receipt.originalAssetID]?.activeAttemptID
+            try? queue.markDeleteDeclined(for: receipt.originalAssetID)
+            finishDecisionCleanup(for: receipt.originalAssetID, attemptID: attemptToRetire)
             activeSheet = nil
             lastErrorMessage = "Saved copy or original changed in Photos. Your original was kept untouched."
             startNextQueuedJobIfIdle(); return
@@ -507,7 +546,9 @@ final class AppViewModel {
         let effectiveSource = effectiveVerificationSource(for: record.job, meta: meta)
         let outcome = PostSaveVerifier.verify(source: effectiveSource, saved: fresh.descriptor, expectation: record.job.expectation)
         guard origOK, case let .passed(freshReceipt) = outcome, freshReceipt == receipt else {
-            try? queue.markDeleteDeclined(for: receipt.originalAssetID); finishDecisionCleanup(for: receipt.originalAssetID)
+            let attemptToRetire = queue.items[receipt.originalAssetID]?.activeAttemptID
+            try? queue.markDeleteDeclined(for: receipt.originalAssetID)
+            finishDecisionCleanup(for: receipt.originalAssetID, attemptID: attemptToRetire)
             activeSheet = nil
             lastErrorMessage = "Saved copy or original changed in Photos. Your original was kept untouched."
             startNextQueuedJobIfIdle(); return
@@ -519,13 +560,16 @@ final class AppViewModel {
                 expectedOriginalFingerprint: expectedOrigFP,
                 expectedSavedFingerprint: expectedSavedFP
             )
-            try queue.markDeleteAccepted(for: receipt.originalAssetID); finishDecisionCleanup(for: receipt.originalAssetID)
+            let attemptToRetire = queue.items[receipt.originalAssetID]?.activeAttemptID
+            try queue.markDeleteAccepted(for: receipt.originalAssetID)
+            finishDecisionCleanup(for: receipt.originalAssetID, attemptID: attemptToRetire)
             ledger.addPending(receipt.savedBytes); persistLedger(); activeSheet = nil
             await requestReviewIfEligible(verifiedSavedBytes: receipt.savedBytes, hadErrorOrCancel: false); await reloadMediaLibrary()
             startNextQueuedJobIfIdle()
         } catch ShrinkrollServiceError.userCancelled {
+            let attemptToRetire = queue.items[receipt.originalAssetID]?.activeAttemptID
             try? queue.markDeleteDeclined(for: receipt.originalAssetID)
-            finishDecisionCleanup(for: receipt.originalAssetID)
+            finishDecisionCleanup(for: receipt.originalAssetID, attemptID: attemptToRetire)
             activeSheet = nil
             lastErrorMessage = "Deletion cancelled. Your original was kept untouched."
             startNextQueuedJobIfIdle()
@@ -549,18 +593,26 @@ final class AppViewModel {
         case .allowed:
             do {
                 try await photoLibrary.moveDefectiveCopyToRecentlyDeleted(savedID: savedID, originalID: originalID)
-                try queue.resolveDefectiveCopy(for: originalID, requeue: requeue); finishDecisionCleanup(for: originalID); activeSheet = nil
+                let attemptToRetire = queue.items[originalID]?.activeAttemptID
+                try queue.resolveDefectiveCopy(for: originalID, requeue: requeue)
+                finishDecisionCleanup(for: originalID, attemptID: attemptToRetire)
+                activeSheet = nil
                 startNextQueuedJobIfIdle()
             } catch ShrinkrollServiceError.userCancelled {
                 lastErrorMessage = "Deletion cancelled. The compressed copy was kept untouched."
             } catch { lastErrorMessage = error.localizedDescription }
         case .originalMissing:
-            try? queue.resolveDefectiveCopy(for: originalID, requeue: false); finishDecisionCleanup(for: originalID)
+            let attemptToRetire = queue.items[originalID]?.activeAttemptID
+            try? queue.resolveDefectiveCopy(for: originalID, requeue: false)
+            finishDecisionCleanup(for: originalID, attemptID: attemptToRetire)
             activeSheet = nil
             lastErrorMessage = "Original item is no longer in Photos, so Shrinkroll kept the compressed copy safe and cleared this pending decision."
             startNextQueuedJobIfIdle()
         case .savedCopyMissing:
-            try? queue.resolveDefectiveCopy(for: originalID, requeue: false); finishDecisionCleanup(for: originalID); activeSheet = nil
+            let attemptToRetire = queue.items[originalID]?.activeAttemptID
+            try? queue.resolveDefectiveCopy(for: originalID, requeue: false)
+            finishDecisionCleanup(for: originalID, attemptID: attemptToRetire)
+            activeSheet = nil
             lastErrorMessage = "The defective copy was already removed from Photos."
             startNextQueuedJobIfIdle()
         case .invalidIDs, .notVerificationFailed:
@@ -568,16 +620,37 @@ final class AppViewModel {
             lastErrorMessage = "This defective-copy record is no longer current. No files were deleted."
         }
     }
-    func keepDefectiveCopyAndOriginal(originalID: String) { if !isDemoMode { try? queue.resolveDefectiveCopy(for: originalID, requeue: false); finishDecisionCleanup(for: originalID) }; activeSheet = nil; startNextQueuedJobIfIdle() }
-    func keepBoth(for originalAssetID: String) { if !isDemoMode { try? queue.markKeepBoth(for: originalAssetID); finishDecisionCleanup(for: originalAssetID) }; activeSheet = nil; startNextQueuedJobIfIdle() }
+    func keepDefectiveCopyAndOriginal(originalID: String) {
+        if !isDemoMode {
+            let attemptToRetire = queue.items[originalID]?.activeAttemptID
+            try? queue.resolveDefectiveCopy(for: originalID, requeue: false)
+            finishDecisionCleanup(for: originalID, attemptID: attemptToRetire)
+        }
+        activeSheet = nil; startNextQueuedJobIfIdle()
+    }
+    func keepBoth(for originalAssetID: String) {
+        if !isDemoMode {
+            let attemptToRetire = queue.items[originalAssetID]?.activeAttemptID
+            try? queue.markKeepBoth(for: originalAssetID)
+            finishDecisionCleanup(for: originalAssetID, attemptID: attemptToRetire)
+        }
+        activeSheet = nil; startNextQueuedJobIfIdle()
+    }
     func deferVerificationDecision() { activeSheet = nil; startNextQueuedJobIfIdle() }
-    func markOriginalAlreadyRemoved(for originalAssetID: String) { if !isDemoMode { try? queue.markOriginalAlreadyDeleted(for: originalAssetID); finishDecisionCleanup(for: originalAssetID) }; if recoveryItems.isEmpty { activeSheet = nil } }
+    func markOriginalAlreadyRemoved(for originalAssetID: String) {
+        if !isDemoMode {
+            let attemptToRetire = queue.items[originalAssetID]?.activeAttemptID
+            try? queue.markOriginalAlreadyDeleted(for: originalAssetID)
+            finishDecisionCleanup(for: originalAssetID, attemptID: attemptToRetire)
+        }
+        if recoveryItems.isEmpty { activeSheet = nil }
+    }
     func effectivePlaceholderID(for record: QueueItemRecord) -> String? { switch record.state { case let .interruptedDuringSave(pid): pid ?? journalPlaceholders[record.id]; case let .interruptedBetweenSaveAndDelete(sid, _, _): sid; default: nil } }
     func retryInterruptedDuringSave(_ record: QueueItemRecord) {
-        clearJournal(for: record.id)
+        let attemptToRetire = queue.items[record.id]?.activeAttemptID
         try? queue.transition(record.id, to: .interruptedForRestart)
         try? queue.restartInterrupted(for: record.id)
-        persistQueue(); refreshRecoveryItems()
+        finishDecisionCleanup(for: record.id, attemptID: attemptToRetire)
         if recoveryItems.isEmpty { activeSheet = nil }
         startNextQueuedJobIfIdle()
     }
@@ -625,6 +698,7 @@ final class AppViewModel {
                         savedExists: savedExists
                     ) else { return }
                     lastInspectionBySavedID[receipt.savedAssetID] = inspection
+                    lastInspectionGenerationBySavedID[receipt.savedAssetID] = gen
                     activeSheet = .verification(receipt: receipt, inspection: inspection)
                 }
             case let .failed(reasons):
@@ -632,7 +706,9 @@ final class AppViewModel {
                 if origExists {
                     activeSheet = .defectiveCopy(savedAssetID: targetSavedID, originalAssetID: record.id, reasons: reasons)
                 } else {
-                    try? queue.resolveDefectiveCopy(for: record.id, requeue: false); finishDecisionCleanup(for: record.id)
+                    let attemptToRetire = queue.items[record.id]?.activeAttemptID
+                    try? queue.resolveDefectiveCopy(for: record.id, requeue: false)
+                    finishDecisionCleanup(for: record.id, attemptID: attemptToRetire)
                     lastErrorMessage = "Original item is no longer in Photos, so Shrinkroll kept the compressed copy safe and cleared this pending decision."
                     startNextQueuedJobIfIdle()
                 }
@@ -669,15 +745,20 @@ final class AppViewModel {
                 let outcome = PostSaveVerifier.verify(source: effectiveSource, saved: fresh.descriptor, expectation: record.job.expectation)
                 if origOK, case let .passed(freshReceipt) = outcome, freshReceipt == receipt {
                     lastInspectionBySavedID[receipt.savedAssetID] = fresh
+                    lastInspectionGenerationBySavedID[receipt.savedAssetID] = gen
                     activeSheet = .verification(receipt: receipt, inspection: fresh)
                 } else {
-                    try? queue.markDeleteDeclined(for: receipt.originalAssetID); finishDecisionCleanup(for: receipt.originalAssetID)
+                    let attemptToRetire = queue.items[receipt.originalAssetID]?.activeAttemptID
+                    try? queue.markDeleteDeclined(for: receipt.originalAssetID)
+                    finishDecisionCleanup(for: receipt.originalAssetID, attemptID: attemptToRetire)
                     lastErrorMessage = "Saved copy or original changed in Photos and no longer matches its verification receipt. Original was kept untouched."
                     startNextQueuedJobIfIdle()
                 }
             } else {
                 guard isDemoMode || gen == libraryLoadGeneration else { return }
-                try? queue.markDeleteDeclined(for: receipt.originalAssetID); finishDecisionCleanup(for: receipt.originalAssetID)
+                let attemptToRetire = queue.items[receipt.originalAssetID]?.activeAttemptID
+                try? queue.markDeleteDeclined(for: receipt.originalAssetID)
+                finishDecisionCleanup(for: receipt.originalAssetID, attemptID: attemptToRetire)
                 lastErrorMessage = "Saved copy is no longer available in Photos. Original was kept untouched."
                 startNextQueuedJobIfIdle()
             }
@@ -689,7 +770,9 @@ final class AppViewModel {
                 originalExists = await photoLibrary.assetExists(id: record.id)
             }
             guard originalExists else {
-                try? queue.resolveDefectiveCopy(for: record.id, requeue: false); finishDecisionCleanup(for: record.id)
+                let attemptToRetire = queue.items[record.id]?.activeAttemptID
+                try? queue.resolveDefectiveCopy(for: record.id, requeue: false)
+                finishDecisionCleanup(for: record.id, attemptID: attemptToRetire)
                 lastErrorMessage = "The original item is no longer in Photos, so Shrinkroll kept the compressed copy safe and cleared this pending decision."
                 startNextQueuedJobIfIdle()
                 return
@@ -705,20 +788,50 @@ final class AppViewModel {
     }
     func openComparisonForVerification(receipt: VerifiedSaveReceipt, inspection: SavedAssetInspection) async {
         let gen = libraryLoadGeneration
-        lastInspectionBySavedID[receipt.savedAssetID] = inspection; let d = verificationDetails(for: receipt, inspection: inspection)
+        let d = verificationDetails(for: receipt, inspection: inspection)
         let urls = await loadComparisonURLs(originalID: receipt.originalAssetID, savedID: receipt.savedAssetID, kind: d.kind)
         if !isDemoMode {
             let origExists = await photoLibrary.assetExists(id: receipt.originalAssetID)
             let savedExists = await photoLibrary.assetExists(id: receipt.savedAssetID)
-            guard gen == libraryLoadGeneration, origExists, savedExists else {
+            guard SafetyGuards.canPublishInspection(
+                capturedGeneration: gen,
+                currentGeneration: libraryLoadGeneration,
+                originalExists: origExists,
+                savedExists: savedExists
+            ) else {
                 AppSystemHelpers.cleanupTempCompareURL(urls.original)
                 AppSystemHelpers.cleanupTempCompareURL(urls.saved)
                 return
             }
         }
-        activeSheet = .preview(originalURL: urls.original, savedURL: urls.saved, originalBytes: d.originalBytes, outputBytes: d.outputBytes, kind: d.kind, label: d.title, wasHDRPreserved: inspection.colorPreserved, isDemoSample: isDemoMode, receipt: receipt)
+        lastInspectionBySavedID[receipt.savedAssetID] = inspection
+        lastInspectionGenerationBySavedID[receipt.savedAssetID] = gen
+        activeSheet = .preview(
+            originalURL: urls.original, savedURL: urls.saved,
+            originalBytes: d.originalBytes, outputBytes: d.outputBytes,
+            kind: d.kind, label: d.title,
+            wasHDRPreserved: inspection.colorPreserved,
+            outputHDRTransfer: inspection.hdrTransferFunction,
+            isDemoSample: isDemoMode, receipt: receipt
+        )
     }
-    func returnToVerification(for receipt: VerifiedSaveReceipt) { if let cached = lastInspectionBySavedID[receipt.savedAssetID] { activeSheet = .verification(receipt: receipt, inspection: cached) } else if let record = queue.items[receipt.originalAssetID] { Task { await openPendingDecision(record) } } else { activeSheet = nil } }
+    func returnToVerification(for receipt: VerifiedSaveReceipt) {
+        if let cached = lastInspectionBySavedID[receipt.savedAssetID],
+           isDemoMode || SafetyGuards.canReuseCachedInspection(
+               cachedGeneration: lastInspectionGenerationBySavedID[receipt.savedAssetID],
+               currentGeneration: libraryLoadGeneration,
+               originalAssetID: receipt.originalAssetID,
+               savedAssetID: receipt.savedAssetID,
+               validLibraryAssetIDs: validLibraryAssetIDs
+           )
+        {
+            activeSheet = .verification(receipt: receipt, inspection: cached)
+        } else if let record = queue.items[receipt.originalAssetID] {
+            Task { await openPendingDecision(record) }
+        } else {
+            activeSheet = nil
+        }
+    }
     func verificationDetails(for receipt: VerifiedSaveReceipt, inspection: SavedAssetInspection) -> VerificationDisplayDetails {
         let job = queue.items[receipt.originalAssetID]?.job
         let m = job.map { expectedMetadata(for: $0) } ?? (fav: false, albums: [], hdr: false, hdrTransfer: nil)

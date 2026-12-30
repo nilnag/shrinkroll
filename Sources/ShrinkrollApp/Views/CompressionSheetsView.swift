@@ -11,8 +11,8 @@ struct CompressionSheetsRouter: View {
         switch sheet {
         case let .preEncodeConfirm(c): PreEncodeConfirmationSheet(confirmation: c)
         case let .trim(ctx): TrimRequiredSheet(context: ctx)
-        case let .preview(orig, saved, origB, outB, kind, label, hdr, demo, receipt):
-            BeforeAfterPreviewSheet(originalURL: orig, savedURL: saved, originalBytes: origB, outputBytes: outB, kind: kind, label: label, wasHDRPreserved: hdr, isDemoSample: demo, receipt: receipt)
+        case let .preview(orig, saved, origB, outB, kind, label, hdr, outputHDRTransfer, demo, receipt):
+            BeforeAfterPreviewSheet(originalURL: orig, savedURL: saved, originalBytes: origB, outputBytes: outB, kind: kind, label: label, wasHDRPreserved: hdr, outputHDRTransfer: outputHDRTransfer, isDemoSample: demo, receipt: receipt)
         case let .verification(receipt, inspection): PostSaveVerificationSheet(receipt: receipt, inspection: inspection)
         case let .defectiveCopy(savedID, origID, reasons): DefectiveCopySheet(savedAssetID: savedID, originalAssetID: origID, reasons: reasons)
         case let .recovery(items): RecoverySheet(initialItems: items)
@@ -107,9 +107,10 @@ struct TrimRequiredSheet: View {
                     Text(PostSaveVerifier.trimmedWarningMessage).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     VStack(spacing: 10) {
                         Button {
-                            if let range = TrimRange(startSeconds: startSeconds, endSeconds: endSeconds, sourceDuration: context.sourceDuration),
-                               let video = viewModel.videos.first(where: { $0.id == context.id })
-                            { dismiss(); viewModel.prepareVideoCompression(video, trimRange: range) }
+                            if let range = TrimRange(startSeconds: startSeconds, endSeconds: endSeconds, sourceDuration: context.sourceDuration) {
+                                dismiss()
+                                viewModel.confirmTrimmedVideoCompression(context: context, trimRange: range)
+                            }
                         } label: { Text("Compress Trimmed Clip").frame(maxWidth: .infinity, minHeight: 44) }
                             .buttonStyle(.borderedProminent).tint(ShrinkrollPalette.pineButton)
                         Button { viewModel.selectedPreset = .balanced1080p; dismiss() } label: {
@@ -141,7 +142,7 @@ struct BeforeAfterPreviewSheet: View {
     let originalURL: URL?; let savedURL: URL?
     let originalBytes: Int64; let outputBytes: Int64
     let kind: MediaKind; let label: String
-    let wasHDRPreserved: Bool?; let isDemoSample: Bool
+    let wasHDRPreserved: Bool?; let outputHDRTransfer: String?; let isDemoSample: Bool
     let receipt: VerifiedSaveReceipt?
     @State private var originalPlayer: AVPlayer?; @State private var compressedPlayer: AVPlayer?
     @State private var originalImage: UIImage?; @State private var compressedImage: UIImage?
@@ -158,7 +159,13 @@ struct BeforeAfterPreviewSheet: View {
                         Spacer()
                         if isDemoSample { StatusBadgePill(text: "Sample Preview", tint: ShrinkrollPalette.slateAccent) }
                         if let hdr = wasHDRPreserved {
-                            StatusBadgePill(text: hdr ? "HDR Preserved" : "SDR Output", tint: hdr ? ShrinkrollPalette.pineAccent : ShrinkrollPalette.slateAccent)
+                            if hdr {
+                                StatusBadgePill(text: "HDR Preserved", tint: ShrinkrollPalette.pineAccent)
+                            } else if let transfer = outputHDRTransfer, !transfer.isEmpty {
+                                StatusBadgePill(text: "HDR Transfer Changed (\(transfer))", tint: ShrinkrollPalette.cautionAccent)
+                            } else {
+                                StatusBadgePill(text: "SDR Output", tint: ShrinkrollPalette.slateAccent)
+                            }
                         }
                     }
                     HStack(spacing: 12) {

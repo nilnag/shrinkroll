@@ -43,6 +43,7 @@ public struct EncodeConfirmationPolicy: Sendable, Equatable {
     public let confirmedWarnings: Set<MediaWarning>
     public let resolvedLocalURL: URL?
     public let resolvedSourceFingerprint: String?
+    public let reviewedRevisionFingerprint: String?
     public let resumedQueueAssetID: String?
 
     public init(
@@ -51,6 +52,7 @@ public struct EncodeConfirmationPolicy: Sendable, Equatable {
         confirmedWarnings: Set<MediaWarning> = [],
         resolvedLocalURL: URL? = nil,
         resolvedSourceFingerprint: String? = nil,
+        reviewedRevisionFingerprint: String? = nil,
         resumedQueueAssetID: String? = nil
     ) {
         self.preserveGPS = preserveGPS
@@ -58,6 +60,7 @@ public struct EncodeConfirmationPolicy: Sendable, Equatable {
         self.confirmedWarnings = confirmedWarnings
         self.resolvedLocalURL = resolvedLocalURL
         self.resolvedSourceFingerprint = resolvedSourceFingerprint
+        self.reviewedRevisionFingerprint = reviewedRevisionFingerprint
         self.resumedQueueAssetID = resumedQueueAssetID
     }
 
@@ -71,6 +74,7 @@ public struct EncodeConfirmationPolicy: Sendable, Equatable {
             confirmedWarnings: confirmedWarnings,
             resolvedLocalURL: resolvedLocalURL,
             resolvedSourceFingerprint: resolvedSourceFingerprint,
+            reviewedRevisionFingerprint: reviewedRevisionFingerprint,
             resumedQueueAssetID: resumedQueueAssetID
         )
     }
@@ -86,9 +90,51 @@ public struct EncodeConfirmationPolicy: Sendable, Equatable {
             confirmedWarnings: confirmedWarnings.union(warnings),
             resolvedLocalURL: resolvedLocalURL,
             resolvedSourceFingerprint: resolvedSourceFingerprint,
+            reviewedRevisionFingerprint: resolvedSourceFingerprint ?? reviewedRevisionFingerprint,
             resumedQueueAssetID: resumedQueueAssetID
         )
     }
+}
+
+/// Pure trim-prompt policy carrying full job settings and resolved media state through trimming.
+public struct TrimPolicyContext: Sendable, Equatable {
+    public let assetID: String
+    public let preset: CompressionPreset
+    public let codec: VideoCodec
+    public let preserveGPS: Bool
+    public let confirmedWarnings: Set<MediaWarning>
+    public let resolvedLocalURL: URL?
+    public let resolvedSourceFingerprint: String?
+    public let resolvedVideo: VideoAssetItem?
+    public let resumedQueueAssetID: String?
+
+    public init(
+        assetID: String,
+        preset: CompressionPreset,
+        codec: VideoCodec,
+        preserveGPS: Bool,
+        confirmedWarnings: Set<MediaWarning> = [],
+        resolvedLocalURL: URL? = nil,
+        resolvedSourceFingerprint: String? = nil,
+        resolvedVideo: VideoAssetItem? = nil,
+        resumedQueueAssetID: String? = nil
+    ) {
+        self.assetID = assetID
+        self.preset = preset
+        self.codec = codec
+        self.preserveGPS = preserveGPS
+        self.confirmedWarnings = confirmedWarnings
+        self.resolvedLocalURL = resolvedLocalURL
+        self.resolvedSourceFingerprint = resolvedSourceFingerprint
+        self.resolvedVideo = resolvedVideo
+        self.resumedQueueAssetID = resumedQueueAssetID
+    }
+}
+
+public enum PostConfirmationCheckResult: Sendable, Equatable {
+    case proceed
+    case ineligible(reason: String)
+    case requiresReconfirmation(warnings: [MediaWarning], revisionChanged: Bool)
 }
 
 public struct QueueRecoveryLoadResult: Sendable, Equatable {
@@ -214,6 +260,112 @@ public enum SafetyGuards: Sendable {
         return expectedFingerprint == currentFingerprint
     }
 
+    /// Validates that an asset's revision remained unchanged across URL resolution (both local and iCloud download).
+    public static func validateResolvedRevision(
+        expectedFingerprint: String?,
+        fingerprintBefore: String?,
+        fingerprintAfter: String?
+    ) -> String? {
+        guard let fingerprintBefore, !fingerprintBefore.isEmpty,
+              let fingerprintAfter, !fingerprintAfter.isEmpty,
+              fingerprintBefore == fingerprintAfter
+        else {
+            return nil
+        }
+        if let expectedFingerprint, !expectedFingerprint.isEmpty, fingerprintBefore != expectedFingerprint {
+            return nil
+        }
+        return fingerprintAfter
+    }
+
+    /// Validates that probing a resolved video URL remains strictly bound to the fingerprint captured at resolution time.
+    public static func validateProbedRevision(
+        expectedFingerprint: String,
+        fingerprintBeforeProbe: String?,
+        fingerprintAfterProbe: String?
+    ) -> Bool {
+        guard !expectedFingerprint.isEmpty,
+              let fingerprintBeforeProbe, !fingerprintBeforeProbe.isEmpty,
+              let fingerprintAfterProbe, !fingerprintAfterProbe.isEmpty
+        else {
+            return false
+        }
+        return fingerprintBeforeProbe == expectedFingerprint && fingerprintAfterProbe == expectedFingerprint
+    }
+
+    // MARK: - C06 + R3-1 + C17: Post-Confirmation Re-Evaluation & Safe Paused-Job Replacement
+
+    /// Re-evaluates eligibility, unconfirmed warnings, and revision drift against a live asset after confirmation.
+    public static func evaluatePostConfirmationEligibility(
+        descriptor: MediaDescriptor,
+        codec: VideoCodec,
+        allowNetwork: Bool,
+        confirmedWarnings: Set<MediaWarning>,
+        reviewedRevisionFingerprint: String?,
+        currentRevisionFingerprint: String?
+    ) -> PostConfirmationCheckResult {
+        let eligibility = MediaEligibility.evaluate(descriptor, codec: codec)
+        guard eligibility.canCompress else {
+            return .ineligible(
+                reason: eligibility.skipReasons.first?.explanation ?? "This item is no longer eligible for compression."
+            )
+        }
+
+        let unconfirmedWarnings = eligibility.warnings.filter { warning in
+            if allowNetwork,
+               (warning == .inCloudRequiresDownload || warning == .inCloudCellularDownload),
+               confirmedWarnings.contains(warning)
+            {
+                return false
+            }
+            return !confirmedWarnings.contains(warning)
+        }
+
+        let revisionChanged: Bool = {
+            guard let reviewed = reviewedRevisionFingerprint, !reviewed.isEmpty else {
+                return false
+            }
+            return currentRevisionFingerprint != reviewed
+        }()
+
+        if revisionChanged {
+            let promptWarnings = eligibility.warnings.isEmpty ? unconfirmedWarnings : eligibility.warnings
+            return .requiresReconfirmation(warnings: promptWarnings, revisionChanged: true)
+        }
+
+        if !unconfirmedWarnings.isEmpty {
+            return .requiresReconfirmation(warnings: unconfirmedWarnings, revisionChanged: false)
+        }
+
+        return .proceed
+    }
+
+    /// Replaces a paused `.interruptedForRestart` record ONLY once the validated replacement job is ready to enqueue.
+    public static func enqueueReplacingPausedIfNeeded(
+        queue: inout BatchQueueStateMachine,
+        job: CompressionJobSpec,
+        replacingPausedID: String?,
+        now: Date = Date()
+    ) -> EnqueueResult {
+        guard job.isValidForPersistence else { return .rejectedInvalidJob }
+        if let pausedID = replacingPausedID,
+           case .interruptedForRestart = queue.items[pausedID]?.state
+        {
+            if pausedID != job.originalAssetID, let existing = queue.items[job.originalAssetID] {
+                switch existing.state {
+                case .idle, .completed, .deleteDeclined, .saveFailed:
+                    break
+                default:
+                    return .ignoredAlreadyInFlight
+                }
+            }
+            try? queue.restartInterrupted(for: pausedID, now: now)
+            try? queue.markSaveFailed(for: pausedID, reason: "Replaced by confirmed job.", now: now)
+            try? queue.removeItem(for: pausedID)
+        }
+        return queue.enqueue(job: job, now: now)
+    }
+
     // MARK: - C02: Keeper-Dependency Tracking Independent of Visible Groups
 
     public static func recordDuplicateDependencies(
@@ -315,17 +467,39 @@ public enum SafetyGuards: Sendable {
         queue: inout BatchQueueStateMachine,
         entries: [PendingSaveJournalEntry],
         now: Date = Date()
-    ) -> (matchedPlaceholders: [String: String], orphanAttemptIDs: [UUID], mutated: Bool) {
+    ) -> (
+        matchedPlaceholders: [String: String],
+        retirableAttemptIDs: [UUID],
+        unpairedEntries: [PendingSaveJournalEntry],
+        mutated: Bool
+    ) {
         var matchedPlaceholders: [String: String] = [:]
-        var orphanAttemptIDs: [UUID] = []
+        var retirableAttemptIDs: [UUID] = []
+        var unpairedEntries: [PendingSaveJournalEntry] = []
         var mutated = false
 
         for entry in entries {
-            guard let record = queue.items[entry.originalAssetID],
-                  let recordAttemptID = record.activeAttemptID,
+            guard let record = queue.items[entry.originalAssetID] else {
+                unpairedEntries.append(entry)
+                continue
+            }
+
+            switch record.state {
+            case .completed, .deleteDeclined, .saveFailed:
+                if record.activeAttemptID != entry.attemptID {
+                    retirableAttemptIDs.append(entry.attemptID)
+                } else {
+                    unpairedEntries.append(entry)
+                }
+                continue
+            default:
+                break
+            }
+
+            guard let recordAttemptID = record.activeAttemptID,
                   recordAttemptID == entry.attemptID
             else {
-                orphanAttemptIDs.append(entry.attemptID)
+                unpairedEntries.append(entry)
                 continue
             }
 
@@ -339,7 +513,7 @@ public enum SafetyGuards: Sendable {
                     mutated = true
                     matchedPlaceholders[entry.originalAssetID] = entry.placeholderAssetID
                 } else {
-                    orphanAttemptIDs.append(entry.attemptID)
+                    unpairedEntries.append(entry)
                 }
 
             case let .savingToPhotos(placeholderAssetID: existing?) where existing == entry.placeholderAssetID:
@@ -351,12 +525,40 @@ public enum SafetyGuards: Sendable {
             case let .interruptedDuringSave(placeholderAssetID: existing?) where existing == entry.placeholderAssetID:
                 matchedPlaceholders[entry.originalAssetID] = entry.placeholderAssetID
 
+            case let .verifyingSavedAsset(savedID) where savedID == entry.placeholderAssetID:
+                matchedPlaceholders[entry.originalAssetID] = entry.placeholderAssetID
+
+            case let .readyForDeletePrompt(receipt) where receipt.savedAssetID == entry.placeholderAssetID:
+                matchedPlaceholders[entry.originalAssetID] = entry.placeholderAssetID
+
+            case let .verificationFailed(savedID, _) where savedID == entry.placeholderAssetID:
+                matchedPlaceholders[entry.originalAssetID] = entry.placeholderAssetID
+
+            case let .interruptedBetweenSaveAndDelete(savedID, _, _) where savedID == entry.placeholderAssetID:
+                matchedPlaceholders[entry.originalAssetID] = entry.placeholderAssetID
+
             default:
-                orphanAttemptIDs.append(entry.attemptID)
+                unpairedEntries.append(entry)
             }
         }
 
-        return (matchedPlaceholders, orphanAttemptIDs, mutated)
+        return (matchedPlaceholders, retirableAttemptIDs, unpairedEntries, mutated)
+    }
+
+    /// Persists the updated queue FIRST, and retires the journal entry ONLY AFTER durable queue save succeeds.
+    public static func persistQueueThenRetireJournal(
+        queue: BatchQueueStateMachine,
+        queueStore: QueuePersistenceStore,
+        journal: PlaceholderJournalStore,
+        originalAssetID: String,
+        attemptID: UUID?
+    ) throws {
+        try queueStore.save(queue)
+        if let attemptID {
+            try? journal.remove(attemptID: attemptID)
+        } else {
+            try? journal.remove(originalAssetID: originalAssetID)
+        }
     }
 
     /// Loads persisted queue and placeholder journal without ever discarding recovery entries on unreadable queue or failed backup.
@@ -413,9 +615,10 @@ public enum SafetyGuards: Sendable {
             } else {
                 let merged = mergeJournalIntoQueue(queue: &queue, entries: entries, now: now)
                 placeholders = merged.matchedPlaceholders
+                unpairedJournalEntries = merged.unpairedEntries
                 if merged.mutated { mutated = true }
-                for orphanAttemptID in merged.orphanAttemptIDs {
-                    try? journal.remove(attemptID: orphanAttemptID)
+                for retirableAttemptID in merged.retirableAttemptIDs {
+                    try? journal.remove(attemptID: retirableAttemptID)
                 }
             }
         } catch {
@@ -437,7 +640,7 @@ public enum SafetyGuards: Sendable {
         )
     }
 
-    // MARK: - C15: Inspection Publishing Guard
+    // MARK: - C15: Inspection Publishing & Cache Reuse Guards
 
     public static func canPublishInspection(
         capturedGeneration: UInt64,
@@ -446,6 +649,19 @@ public enum SafetyGuards: Sendable {
         savedExists: Bool
     ) -> Bool {
         capturedGeneration == currentGeneration && originalExists && savedExists
+    }
+
+    public static func canReuseCachedInspection(
+        cachedGeneration: UInt64?,
+        currentGeneration: UInt64,
+        originalAssetID: String,
+        savedAssetID: String,
+        validLibraryAssetIDs: Set<String>
+    ) -> Bool {
+        guard let cachedGeneration, cachedGeneration == currentGeneration else {
+            return false
+        }
+        return validLibraryAssetIDs.contains(originalAssetID) && validLibraryAssetIDs.contains(savedAssetID)
     }
 
     // MARK: - C09: Defective Copy Cleanup Guard

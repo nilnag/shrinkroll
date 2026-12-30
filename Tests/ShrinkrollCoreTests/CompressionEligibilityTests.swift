@@ -178,4 +178,52 @@ final class CompressionEligibilityTests: XCTestCase {
         )
         XCTAssertTrue(localOnCellular.warnings.isEmpty)
     }
+
+    // MARK: - C11: Single Codec-Aware HDR Warning Rule (HEVC Known vs Unknown Profile & H.264)
+
+    func testUnknownHDRColorProfileEmitsHDRToSDRWarningEvenForHEVC() {
+        let balancedHEVC = CompressionPreset.balanced1080p.encodeProfile(for: .hevc)
+        XCTAssertFalse(
+            balancedHEVC.requiresHDRToSDRWarning(
+                sourceIsHDR: true,
+                codec: .hevc,
+                hasUnknownHDRColorProfile: false
+            )
+        )
+        XCTAssertTrue(
+            balancedHEVC.requiresHDRToSDRWarning(
+                sourceIsHDR: true,
+                codec: .hevc,
+                hasUnknownHDRColorProfile: true
+            )
+        )
+        XCTAssertFalse(
+            balancedHEVC.requiresHDRToSDRWarning(
+                sourceIsHDR: false,
+                codec: .hevc,
+                hasUnknownHDRColorProfile: true
+            )
+        )
+
+        let knownHDR = MediaEligibility.evaluate(
+            MediaDescriptor(audioTrackCount: 1, isHDR: true, hasUnknownHDRColorProfile: false),
+            codec: .hevc
+        )
+        XCTAssertTrue(knownHDR.canCompress)
+        XCTAssertFalse(knownHDR.requiresConfirmationBeforeEncode)
+        XCTAssertFalse(knownHDR.warnings.contains(.hdrToSDRConversion))
+
+        let unknownHDR = MediaEligibility.evaluate(
+            MediaDescriptor(audioTrackCount: 1, isHDR: true, hasUnknownHDRColorProfile: true),
+            codec: .hevc
+        )
+        XCTAssertTrue(unknownHDR.canCompress)
+        XCTAssertTrue(unknownHDR.requiresConfirmationBeforeEncode)
+        XCTAssertEqual(unknownHDR.warnings, [.hdrToSDRConversion])
+
+        // Copy must explain BOTH H.264 and unpreservable HEVC HDR profiles accurately (never blindly tell user to pick HEVC).
+        XCTAssertTrue(MediaWarning.hdrToSDRConversion.message.contains("BT.709"))
+        XCTAssertTrue(MediaWarning.hdrToSDRConversion.message.contains("HEVC"))
+        XCTAssertFalse(MediaWarning.hdrToSDRConversion.message.contains("Choose HEVC to keep HDR"))
+    }
 }

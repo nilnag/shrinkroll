@@ -59,6 +59,7 @@ struct PendingEncodeConfirmation: Identifiable, Sendable {
     var confirmedWarnings: Set<MediaWarning> = []
     var resolvedLocalURL: URL? = nil
     var resolvedSourceFingerprint: String? = nil
+    var reviewedRevisionFingerprint: String? = nil
     var resumedQueueAssetID: String? = nil
     let confirmationID: UUID = UUID()
 }
@@ -70,6 +71,13 @@ struct TrimPromptContext: Identifiable, Sendable {
     let maxDurationSeconds: TimeInterval
     let targetCapBytes: Int64
     let preset: CompressionPreset
+    let codec: VideoCodec
+    let preserveGPS: Bool
+    var confirmedWarnings: Set<MediaWarning> = []
+    var resolvedLocalURL: URL? = nil
+    var resolvedSourceFingerprint: String? = nil
+    var resolvedVideo: VideoAssetItem? = nil
+    var resumedQueueAssetID: String? = nil
 }
 
 struct VerificationDisplayDetails: Sendable {
@@ -106,8 +114,8 @@ enum ActiveSheet: Identifiable, Sendable {
     case trim(TrimPromptContext)
     case preview(
         originalURL: URL?, savedURL: URL?, originalBytes: Int64, outputBytes: Int64,
-        kind: MediaKind, label: String, wasHDRPreserved: Bool?, isDemoSample: Bool,
-        receipt: VerifiedSaveReceipt?
+        kind: MediaKind, label: String, wasHDRPreserved: Bool?, outputHDRTransfer: String?,
+        isDemoSample: Bool, receipt: VerifiedSaveReceipt?
     )
     case verification(receipt: VerifiedSaveReceipt, inspection: SavedAssetInspection)
     case defectiveCopy(savedAssetID: String, originalAssetID: String, reasons: [VerificationFailureReason])
@@ -117,7 +125,7 @@ enum ActiveSheet: Identifiable, Sendable {
         switch self {
         case let .preEncodeConfirm(ctx): "confirm:\(ctx.id):\(ctx.confirmationID.uuidString)"
         case let .trim(ctx): "trim:\(ctx.id)"
-        case let .preview(_, _, _, _, _, label, _, _, receipt): "preview:\(receipt?.savedAssetID ?? label)"
+        case let .preview(_, _, _, _, _, label, _, _, _, receipt): "preview:\(receipt?.savedAssetID ?? label)"
         case let .verification(receipt, _): "verify:\(receipt.savedAssetID)"
         case let .defectiveCopy(savedID, originalID, _): "defective:\(originalID):\(savedID)"
         case .recovery: "recovery"
@@ -537,7 +545,7 @@ enum DemoFixtures {
         switch screen {
         case "hero":
             tab = 0
-            sheet = .preview(originalURL: nil, savedURL: nil, originalBytes: 842_000_000, outputBytes: 118_400_000, kind: .video, label: "Coastal Trail 4K HDR", wasHDRPreserved: true, isDemoSample: true, receipt: nil)
+            sheet = .preview(originalURL: nil, savedURL: nil, originalBytes: 842_000_000, outputBytes: 118_400_000, kind: .video, label: "Coastal Trail 4K HDR", wasHDRPreserved: true, outputHDRTransfer: "HLG", isDemoSample: true, receipt: nil)
         case "trust": tab = 2; sheet = nil
         case "triage": tab = 1; sheet = nil
         case "verified": tab = 0; sheet = makeVerifiedSheet(captionOSAvailable: captionOSAvailable)

@@ -19,9 +19,12 @@ extension AppViewModel {
     func startVideoCompression(
         assetID: String, preset: CompressionPreset, codec: VideoCodec, preserveGPS: Bool,
         trimRange: TrimRange?, allowNetwork: Bool, confirmedWarnings: Set<MediaWarning>,
-        resolvedLocalURL: URL?, resolvedSourceFingerprint: String? = nil
+        preloadedVideo: VideoAssetItem? = nil,
+        resolvedLocalURL: URL?, resolvedSourceFingerprint: String? = nil,
+        reviewedRevisionFingerprint: String? = nil,
+        resumedQueueAssetID: String? = nil
     ) {
-        let preloaded = videos.first(where: { $0.id == assetID })
+        let preloaded = preloadedVideo ?? videos.first(where: { $0.id == assetID })
         let knownBytes = preloaded?.knownByteSize ?? queue.items[assetID]?.job.source.originalBytes
         launchAttempt(assetID: assetID, estBytes: preset.targetCapBytes ?? max(5_000_000, (knownBytes ?? 100_000_000) / 3), status: "Preparing video…", idleDisabled: true) { [weak self] aid in
             await self?.runVideoPrepare(
@@ -30,16 +33,31 @@ extension AppViewModel {
                 trimRange: trimRange, allowNetwork: allowNetwork,
                 confirmedWarnings: confirmedWarnings,
                 preResolvedURL: resolvedLocalURL,
-                resolvedSourceFingerprint: resolvedSourceFingerprint
+                resolvedSourceFingerprint: resolvedSourceFingerprint,
+                reviewedRevisionFingerprint: reviewedRevisionFingerprint,
+                resumedQueueAssetID: resumedQueueAssetID
             )
         }
     }
 
-    func startPhotoCompression(assetID: String, preset: CompressionPreset, codec: VideoCodec, preserveGPS: Bool, allowNetwork: Bool) {
+    func startPhotoCompression(
+        assetID: String, preset: CompressionPreset, codec: VideoCodec, preserveGPS: Bool,
+        allowNetwork: Bool,
+        confirmedWarnings: Set<MediaWarning> = [],
+        reviewedRevisionFingerprint: String? = nil,
+        resumedQueueAssetID: String? = nil
+    ) {
         let preloaded = photos.first(where: { $0.id == assetID })
         let knownBytes = preloaded?.knownByteSize ?? queue.items[assetID]?.job.source.originalBytes
         launchAttempt(assetID: assetID, estBytes: max(500_000, (knownBytes ?? 4_000_000) / 3), status: "Preparing photo…", idleDisabled: false) { [weak self] aid in
-            await self?.runPhotoPrepare(attemptID: aid, assetID: assetID, preloadedPhoto: preloaded, preset: preset, codec: codec, preserveGPS: preserveGPS, allowNetwork: allowNetwork)
+            await self?.runPhotoPrepare(
+                attemptID: aid, assetID: assetID, preloadedPhoto: preloaded,
+                preset: preset, codec: codec, preserveGPS: preserveGPS,
+                allowNetwork: allowNetwork,
+                confirmedWarnings: confirmedWarnings,
+                reviewedRevisionFingerprint: reviewedRevisionFingerprint,
+                resumedQueueAssetID: resumedQueueAssetID
+            )
         }
     }
 
@@ -80,14 +98,24 @@ extension AppViewModel {
         }
     }
 
-    func resolveImage(id: String, allowNetwork: Bool, attemptID: UUID) async throws -> Data {
-        try await photoLibrary.resolveLocalImageData(assetID: id, allowNetwork: allowNetwork) { [weak self] rid in
+    func resolveVideoWithRevision(id: String, allowNetwork: Bool, expectedFingerprint: String? = nil, attemptID: UUID) async throws -> (url: URL, revisionFingerprint: String) {
+        try await photoLibrary.resolveLocalVideoURLWithRevision(assetID: id, allowNetwork: allowNetwork, expectedFingerprint: expectedFingerprint) { [weak self] rid in
             Task { @MainActor in if self?.activeAttemptID == attemptID { self?.activeImageRequestID = rid } }
         }
     }
 
-    func enqueueChecked(_ job: CompressionJobSpec) -> QueueItemRecord? {
-        let enq = queue.enqueue(job: job)
+    func resolveImage(id: String, allowNetwork: Bool, expectedFingerprint: String? = nil, attemptID: UUID) async throws -> Data {
+        try await photoLibrary.resolveLocalImageData(assetID: id, allowNetwork: allowNetwork, expectedFingerprint: expectedFingerprint) { [weak self] rid in
+            Task { @MainActor in if self?.activeAttemptID == attemptID { self?.activeImageRequestID = rid } }
+        }
+    }
+
+    func enqueueChecked(_ job: CompressionJobSpec, replacingPausedID: String? = nil) -> QueueItemRecord? {
+        let enq = SafetyGuards.enqueueReplacingPausedIfNeeded(
+            queue: &queue,
+            job: job,
+            replacingPausedID: replacingPausedID
+        )
         guard (enq == .enqueued || enq == .reEnqueued), let rec = queue.items[job.originalAssetID] else {
             lastErrorMessage = enq == .ignoredAlreadyInFlight ? "This item already has an active or pending compression job." : "Invalid compression job specification."; return nil
         }
@@ -128,12 +156,33 @@ extension AppViewModel {
         attemptID: UUID, assetID: String, preloadedVideo: VideoAssetItem?,
         preset: CompressionPreset, codec: VideoCodec, preserveGPS: Bool,
         trimRange: TrimRange?, allowNetwork: Bool, confirmedWarnings: Set<MediaWarning>,
-        preResolvedURL: URL?, resolvedSourceFingerprint: String?
+        preResolvedURL: URL?, resolvedSourceFingerprint: String?,
+        reviewedRevisionFingerprint: String?, resumedQueueAssetID: String?
     ) async {
         defer { finishAttemptIfCurrent(attemptID) }
         let video: VideoAssetItem
         if let loaded = preloadedVideo ?? videos.first(where: { $0.id == assetID }) {
-            video = loaded
+            if preResolvedURL == nil {
+                let liveFP = await photoLibrary.currentRevisionFingerprint(assetID: loaded.id)
+                guard isCurrent(attemptID) else { return }
+                guard let liveFP else {
+                    lastErrorMessage = "The selected video is no longer available in Photos."
+                    return
+                }
+                if liveFP != loaded.sourceRevisionFingerprint {
+                    guard let refreshed = await photoLibrary.fetchVideoItem(assetID: assetID) else {
+                        guard isCurrent(attemptID) else { return }
+                        lastErrorMessage = "The selected video is no longer available in Photos."
+                        return
+                    }
+                    guard isCurrent(attemptID) else { return }
+                    video = refreshed
+                } else {
+                    video = loaded
+                }
+            } else {
+                video = loaded
+            }
         } else if let fetched = await photoLibrary.fetchVideoItem(assetID: assetID) {
             guard isCurrent(attemptID) else { return }
             video = fetched
@@ -159,38 +208,66 @@ extension AppViewModel {
                 }
             }
 
+            var liveDescriptor = video.descriptor
+            liveDescriptor.isOnCellular = isOnCellular
+            switch SafetyGuards.evaluatePostConfirmationEligibility(
+                descriptor: liveDescriptor,
+                codec: codec,
+                allowNetwork: allowNetwork,
+                confirmedWarnings: confirmedWarnings,
+                reviewedRevisionFingerprint: reviewedRevisionFingerprint,
+                currentRevisionFingerprint: video.sourceRevisionFingerprint
+            ) {
+            case .proceed:
+                break
+            case let .ineligible(reason):
+                lastErrorMessage = reason
+                return
+            case let .requiresReconfirmation(warnings, revisionChanged):
+                activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
+                    id: video.id, title: videoDisplayTitle(video), kind: .video,
+                    preset: preset, codec: codec, preserveGPS: preserveGPS,
+                    originalBytes: video.knownByteSize, warnings: warnings,
+                    trimRange: trimRange,
+                    confirmedWarnings: revisionChanged ? [] : confirmedWarnings,
+                    resolvedLocalURL: nil, resolvedSourceFingerprint: nil,
+                    reviewedRevisionFingerprint: video.sourceRevisionFingerprint,
+                    resumedQueueAssetID: resumedQueueAssetID
+                ))
+                return
+            }
+
             activeStatusMessage = allowNetwork ? "Downloading from iCloud…" : "Reading local video…"
-            let expectedResolveFP: String? = (!video.isInCloud && !allowNetwork) ? video.sourceRevisionFingerprint : nil
-            let sourceURL = if let preResolvedURL {
-                preResolvedURL
+            let sourceURL: URL
+            let resolvedFP: String
+            if let preResolvedURL {
+                sourceURL = preResolvedURL
+                resolvedFP = resolvedSourceFingerprint ?? ""
             } else {
-                try await resolveVideo(id: video.id, allowNetwork: allowNetwork, expectedFingerprint: expectedResolveFP, attemptID: attemptID)
+                let resolved = try await resolveVideoWithRevision(
+                    id: video.id,
+                    allowNetwork: allowNetwork,
+                    expectedFingerprint: video.sourceRevisionFingerprint,
+                    attemptID: attemptID
+                )
+                sourceURL = resolved.url
+                resolvedFP = resolved.revisionFingerprint
             }
             guard isCurrent(attemptID) else { return }
             var working = video
             if video.isInCloud || !video.hasVerifiedTrackCounts {
                 activeStatusMessage = "Inspecting downloaded video…"
-                working = try await photoLibrary.probeResolvedVideo(url: sourceURL, asset: video); guard isCurrent(attemptID) else { return }
-                if preResolvedURL != nil {
-                    guard SafetyGuards.resolvedSourceFingerprintMatches(
-                        expectedFingerprint: resolvedSourceFingerprint,
-                        currentFingerprint: working.sourceRevisionFingerprint
-                    ) else {
-                        lastErrorMessage = "Video changed in Photos while waiting for confirmation. Please try again."
-                        return
-                    }
-                }
+                let probeExpectedFP = preResolvedURL != nil ? (resolvedSourceFingerprint ?? "") : resolvedFP
+                working = try await photoLibrary.probeResolvedVideo(
+                    url: sourceURL,
+                    asset: video,
+                    expectedFingerprint: probeExpectedFP
+                )
+                guard isCurrent(attemptID) else { return }
                 if let idx = videos.firstIndex(where: { $0.id == working.id }) { videos[idx] = working }
                 var d = working.descriptor; d.isOnCellular = isOnCellular; let elig = MediaEligibility.evaluate(d, codec: codec)
                 guard elig.canCompress else { lastErrorMessage = elig.skipReasons.first?.explanation ?? "This video cannot be compressed."; return }
-                var newWarnings = elig.warnings.filter { $0 != .inCloudRequiresDownload && $0 != .inCloudCellularDownload && !confirmedWarnings.contains($0) }
-                if working.isHDR, codec == .hevc,
-                   (working.hdrTransferFunction == nil || working.hdrTransferFunction?.hasSuffix("Unknown") == true),
-                   !confirmedWarnings.contains(.hdrToSDRConversion),
-                   !newWarnings.contains(.hdrToSDRConversion)
-                {
-                    newWarnings.append(.hdrToSDRConversion)
-                }
+                let newWarnings = elig.warnings.filter { $0 != .inCloudRequiresDownload && $0 != .inCloudCellularDownload && !confirmedWarnings.contains($0) }
                 if !newWarnings.isEmpty {
                     activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
                         id: working.id, title: videoDisplayTitle(working), kind: .video,
@@ -198,18 +275,44 @@ extension AppViewModel {
                         originalBytes: working.knownByteSize, warnings: newWarnings,
                         trimRange: trimRange, confirmedWarnings: confirmedWarnings,
                         resolvedLocalURL: sourceURL,
-                        resolvedSourceFingerprint: working.sourceRevisionFingerprint
+                        resolvedSourceFingerprint: working.sourceRevisionFingerprint,
+                        reviewedRevisionFingerprint: working.sourceRevisionFingerprint,
+                        resumedQueueAssetID: resumedQueueAssetID
                     )); return
                 }
                 if let cap = preset.targetCapBytes, let bytes = working.knownByteSize {
                     if trimRange == nil, BitrateCalculator.isAlreadyWithinCap(sourceBytes: bytes, targetCapBytes: cap) { lastErrorMessage = "This video is already within the \(preset.displayName) cap."; return }
                     if case let .cannotFit(maxDur, target) = BitrateCalculator.calculate(durationSeconds: trimRange?.durationSeconds ?? working.durationSeconds, targetCapBytes: cap, hasAudio: working.audioTrackCount > 0, sourceBytes: bytes) {
-                        activeSheet = .trim(TrimPromptContext(id: working.id, title: videoDisplayTitle(working), sourceDuration: working.durationSeconds, maxDurationSeconds: maxDur, targetCapBytes: target, preset: preset)); return
+                        activeSheet = .trim(TrimPromptContext(
+                            id: working.id, title: videoDisplayTitle(working),
+                            sourceDuration: working.durationSeconds, maxDurationSeconds: maxDur,
+                            targetCapBytes: target, preset: preset,
+                            codec: codec, preserveGPS: preserveGPS,
+                            confirmedWarnings: confirmedWarnings,
+                            resolvedLocalURL: sourceURL,
+                            resolvedSourceFingerprint: working.sourceRevisionFingerprint,
+                            resolvedVideo: working,
+                            resumedQueueAssetID: resumedQueueAssetID
+                        )); return
                     }
+                }
+            } else {
+                guard SafetyGuards.resolvedSourceFingerprintMatches(
+                    expectedFingerprint: video.sourceRevisionFingerprint,
+                    currentFingerprint: resolvedFP
+                ) else {
+                    lastErrorMessage = "Video changed in Photos while preparing compression. Please try again."
+                    return
                 }
             }
             guard let source = working.makeSourceDescriptor() else { lastErrorMessage = "Could not verify source video tracks and size."; return }
-            guard let record = enqueueChecked(CompressionJobSpec(preset: preset, codec: codec, source: source, expectation: EncodeExpectation(trimRange: trimRange, targetCapBytes: preset.targetCapBytes, preserveGPS: preserveGPS, verifyCaption: isCaptionVerificationAvailable))) else { return }
+            guard let record = enqueueChecked(
+                CompressionJobSpec(
+                    preset: preset, codec: codec, source: source,
+                    expectation: EncodeExpectation(trimRange: trimRange, targetCapBytes: preset.targetCapBytes, preserveGPS: preserveGPS, verifyCaption: isCaptionVerificationAvailable)
+                ),
+                replacingPausedID: resumedQueueAssetID
+            ) else { return }
             try await executeVideoJob(attemptID: attemptID, record: record, sourceURL: sourceURL, video: working)
         } catch ShrinkrollServiceError.inCloudRequiresDownload where !allowNetwork {
             guard isCurrent(attemptID) else { return }
@@ -222,17 +325,40 @@ extension AppViewModel {
                 id: video.id, title: videoDisplayTitle(video), kind: .video,
                 preset: preset, codec: codec, preserveGPS: preserveGPS,
                 originalBytes: video.knownByteSize, warnings: warnings,
-                trimRange: trimRange, confirmedWarnings: confirmedWarnings
+                trimRange: trimRange, confirmedWarnings: confirmedWarnings,
+                reviewedRevisionFingerprint: video.sourceRevisionFingerprint,
+                resumedQueueAssetID: resumedQueueAssetID
             ))
         } catch is CancellationError { return }
-        catch { if isCurrent(attemptID) { failJob(video.id, error.localizedDescription) } }
+        catch { if isCurrent(attemptID) { failJob(video.id, error.localizedDescription, attemptID: attemptID) } }
     }
 
-    func runPhotoPrepare(attemptID: UUID, assetID: String, preloadedPhoto: PhotoAssetItem?, preset: CompressionPreset, codec: VideoCodec, preserveGPS: Bool, allowNetwork: Bool) async {
+    func runPhotoPrepare(
+        attemptID: UUID, assetID: String, preloadedPhoto: PhotoAssetItem?,
+        preset: CompressionPreset, codec: VideoCodec, preserveGPS: Bool,
+        allowNetwork: Bool, confirmedWarnings: Set<MediaWarning>,
+        reviewedRevisionFingerprint: String?, resumedQueueAssetID: String?
+    ) async {
         defer { finishAttemptIfCurrent(attemptID) }
         let photo: PhotoAssetItem
         if let loaded = preloadedPhoto ?? photos.first(where: { $0.id == assetID }) {
-            photo = loaded
+            let liveFP = await photoLibrary.currentRevisionFingerprint(assetID: loaded.id)
+            guard isCurrent(attemptID) else { return }
+            guard let liveFP else {
+                lastErrorMessage = "The selected photo is no longer available in Photos."
+                return
+            }
+            if liveFP != loaded.sourceRevisionFingerprint {
+                guard let refreshed = await photoLibrary.fetchPhotoItem(assetID: assetID) else {
+                    guard isCurrent(attemptID) else { return }
+                    lastErrorMessage = "The selected photo is no longer available in Photos."
+                    return
+                }
+                guard isCurrent(attemptID) else { return }
+                photo = refreshed
+            } else {
+                photo = loaded
+            }
         } else if let fetched = await photoLibrary.fetchPhotoItem(assetID: assetID) {
             guard isCurrent(attemptID) else { return }
             photo = fetched
@@ -242,9 +368,41 @@ extension AppViewModel {
             return
         }
 
+        var liveDescriptor = photo.descriptor
+        liveDescriptor.isOnCellular = isOnCellular
+        switch SafetyGuards.evaluatePostConfirmationEligibility(
+            descriptor: liveDescriptor,
+            codec: codec,
+            allowNetwork: allowNetwork,
+            confirmedWarnings: confirmedWarnings,
+            reviewedRevisionFingerprint: reviewedRevisionFingerprint,
+            currentRevisionFingerprint: photo.sourceRevisionFingerprint
+        ) {
+        case .proceed:
+            break
+        case let .ineligible(reason):
+            lastErrorMessage = reason
+            return
+        case let .requiresReconfirmation(warnings, revisionChanged):
+            activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
+                id: photo.id, title: photoDisplayTitle(photo), kind: .photo,
+                preset: preset, codec: codec, preserveGPS: preserveGPS,
+                originalBytes: photo.knownByteSize, warnings: warnings, trimRange: nil,
+                confirmedWarnings: revisionChanged ? [] : confirmedWarnings,
+                reviewedRevisionFingerprint: photo.sourceRevisionFingerprint,
+                resumedQueueAssetID: resumedQueueAssetID
+            ))
+            return
+        }
+
         do {
             activeStatusMessage = allowNetwork ? "Downloading photo from iCloud…" : "Reading local photo…"
-            let data = try await resolveImage(id: photo.id, allowNetwork: allowNetwork, attemptID: attemptID); guard isCurrent(attemptID) else { return }
+            let data = try await resolveImage(
+                id: photo.id,
+                allowNetwork: allowNetwork,
+                expectedFingerprint: photo.sourceRevisionFingerprint,
+                attemptID: attemptID
+            ); guard isCurrent(attemptID) else { return }
             let source = photo.makeSourceDescriptor() ?? SourceMediaDescriptor(
                 assetID: photo.id, kind: .photo, originalBytes: max(1, Int64(data.count)),
                 durationSeconds: nil, videoTrackCount: 0, audioTrackCount: 0,
@@ -260,22 +418,28 @@ extension AppViewModel {
                 isHDR: photo.descriptor.isHDR,
                 hdrTransferFunction: nil
             )
-            guard let record = enqueueChecked(CompressionJobSpec(preset: preset, codec: codec, source: source, expectation: EncodeExpectation(preserveGPS: preserveGPS, verifyCaption: isCaptionVerificationAvailable))) else { return }
+            guard let record = enqueueChecked(
+                CompressionJobSpec(preset: preset, codec: codec, source: source, expectation: EncodeExpectation(preserveGPS: preserveGPS, verifyCaption: isCaptionVerificationAvailable)),
+                replacingPausedID: resumedQueueAssetID
+            ) else { return }
             try await executePhotoJob(attemptID: attemptID, record: record, imageData: data, photo: photo)
         } catch ShrinkrollServiceError.inCloudRequiresDownload where !allowNetwork {
             guard isCurrent(attemptID) else { return }
             cellularStatus = await photoLibrary.checkCellularStatus()
             var d = photo.descriptor; d.isInCloud = true; d.isOnCellular = (cellularStatus == .cellular)
-            var warnings = MediaEligibility.evaluate(d, codec: codec).warnings
+            var warnings = MediaEligibility.evaluate(d, codec: codec).warnings.filter { !confirmedWarnings.contains($0) }
             if !warnings.contains(.inCloudRequiresDownload) { warnings.append(.inCloudRequiresDownload) }
             if (cellularStatus == .cellular || cellularStatus == .unknown), !warnings.contains(.inCloudCellularDownload) { warnings.append(.inCloudCellularDownload) }
             activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
                 id: photo.id, title: photoDisplayTitle(photo), kind: .photo,
                 preset: preset, codec: codec, preserveGPS: preserveGPS,
-                originalBytes: photo.knownByteSize, warnings: warnings, trimRange: nil
+                originalBytes: photo.knownByteSize, warnings: warnings, trimRange: nil,
+                confirmedWarnings: confirmedWarnings,
+                reviewedRevisionFingerprint: photo.sourceRevisionFingerprint,
+                resumedQueueAssetID: resumedQueueAssetID
             ))
         } catch is CancellationError { return }
-        catch { if isCurrent(attemptID) { failJob(photo.id, error.localizedDescription) } }
+        catch { if isCurrent(attemptID) { failJob(photo.id, error.localizedDescription, attemptID: attemptID) } }
     }
 
     func runQueuedRecord(attemptID: UUID, record: QueueItemRecord) async {
@@ -305,6 +469,7 @@ extension AppViewModel {
                         preserveGPS: record.job.expectation.preserveGPS,
                         originalBytes: video.knownByteSize ?? record.job.source.originalBytes,
                         warnings: elig.warnings, trimRange: record.job.expectation.trimRange,
+                        reviewedRevisionFingerprint: video.sourceRevisionFingerprint,
                         resumedQueueAssetID: record.id
                     ))
                     return
@@ -339,11 +504,16 @@ extension AppViewModel {
                         preserveGPS: record.job.expectation.preserveGPS,
                         originalBytes: photo.knownByteSize ?? record.job.source.originalBytes,
                         warnings: elig.warnings, trimRange: nil,
+                        reviewedRevisionFingerprint: photo.sourceRevisionFingerprint,
                         resumedQueueAssetID: record.id
                     ))
                     return
                 }
-                let data = try await resolveImage(id: record.id, allowNetwork: false, attemptID: attemptID); guard isCurrent(attemptID) else { return }
+                let data = try await resolveImage(
+                    id: record.id, allowNetwork: false,
+                    expectedFingerprint: record.job.source.sourceRevisionFingerprint,
+                    attemptID: attemptID
+                ); guard isCurrent(attemptID) else { return }
                 try await executePhotoJob(attemptID: attemptID, record: record, imageData: data, photo: photo)
             }
             let stoppedOnFailure: Bool = switch queue.items[record.id]?.state {
@@ -421,8 +591,6 @@ extension AppViewModel {
             return
         } catch {
             // Reconcile out of `.savingToPhotos` even if this attempt was cancelled during import.
-            try? placeholderJournal.remove(attemptID: attemptID)
-            journalPlaceholders.removeValue(forKey: originalID)
             let reason: String
             if case ShrinkrollServiceError.userCancelled = error {
                 reason = "Saving to Photos was cancelled."
@@ -430,7 +598,21 @@ extension AppViewModel {
                 reason = error.localizedDescription
             }
             try? queue.markSaveFailed(for: originalID, reason: reason)
-            persistQueue()
+            do {
+                try SafetyGuards.persistQueueThenRetireJournal(
+                    queue: queue,
+                    queueStore: queueStore,
+                    journal: placeholderJournal,
+                    originalAssetID: originalID,
+                    attemptID: attemptID
+                )
+                journalPlaceholders.removeValue(forKey: originalID)
+                nonDurableSavedIDs.removeAll()
+            } catch {
+                lastErrorMessage = "Failed to save queue state: \(error.localizedDescription)"
+                refreshRecoveryItems()
+                return
+            }
             refreshRecoveryItems()
             if isCurrent(attemptID) { lastErrorMessage = reason }
             return
@@ -503,6 +685,7 @@ extension AppViewModel {
                     savedExists: savedExists
                 ) else { return }
                 lastInspectionBySavedID[receipt.savedAssetID] = inspection
+                lastInspectionGenerationBySavedID[receipt.savedAssetID] = gen
                 if isCurrent(attemptID) {
                     activeProgress = 1.0; activeStatusMessage = nil
                     if activeSheet == nil { activeSheet = .verification(receipt: receipt, inspection: inspection) }
@@ -534,6 +717,7 @@ extension AppViewModel {
         for savedID in Array(lastInspectionBySavedID.keys) where !valid.contains(savedID) {
             if !(await photoLibrary.assetExists(id: savedID)) {
                 lastInspectionBySavedID.removeValue(forKey: savedID)
+                lastInspectionGenerationBySavedID.removeValue(forKey: savedID)
             }
         }
 
@@ -568,7 +752,7 @@ extension AppViewModel {
             if !origExists || !savedExists {
                 activeSheet = nil; lastErrorMessage = "Photos library changed while verification was open. Original was kept untouched."
             }
-        case let .preview(_, _, _, _, _, _, _, _, receipt?):
+        case let .preview(_, _, _, _, _, _, _, _, _, receipt?):
             let origExists = await assetStillExists(receipt.originalAssetID)
             let savedExists = await assetStillExists(receipt.savedAssetID)
             if !origExists || !savedExists {
@@ -655,9 +839,47 @@ extension AppViewModel {
         )
     }
 
-    func finishDecisionCleanup(for id: String) { clearJournal(for: id); persistQueue(); refreshRecoveryItems() }
-    func clearJournal(for id: String) { try? placeholderJournal.remove(originalAssetID: id); journalPlaceholders.removeValue(forKey: id) }
-    func failJob(_ id: String, _ message: String) { clearJournal(for: id); try? queue.markSaveFailed(for: id, reason: message); persistQueue(); lastErrorMessage = message }
+    func finishDecisionCleanup(for id: String, attemptID: UUID? = nil) {
+        do {
+            try SafetyGuards.persistQueueThenRetireJournal(
+                queue: queue,
+                queueStore: queueStore,
+                journal: placeholderJournal,
+                originalAssetID: id,
+                attemptID: attemptID
+            )
+            journalPlaceholders.removeValue(forKey: id)
+            nonDurableSavedIDs.removeAll()
+        } catch {
+            lastErrorMessage = "Failed to save queue state: \(error.localizedDescription)"
+        }
+        refreshRecoveryItems()
+    }
+    func failJob(_ id: String, _ message: String, attemptID: UUID? = nil) {
+        let attemptToRetire = attemptID ?? queue.items[id]?.activeAttemptID
+        let didTransition = (try? queue.markSaveFailed(for: id, reason: message)) != nil
+        guard didTransition else {
+            lastErrorMessage = message
+            return
+        }
+        do {
+            try SafetyGuards.persistQueueThenRetireJournal(
+                queue: queue,
+                queueStore: queueStore,
+                journal: placeholderJournal,
+                originalAssetID: id,
+                attemptID: attemptToRetire
+            )
+            journalPlaceholders.removeValue(forKey: id)
+            nonDurableSavedIDs.removeAll()
+        } catch {
+            lastErrorMessage = "Failed to save queue state: \(error.localizedDescription)"
+            refreshRecoveryItems()
+            return
+        }
+        refreshRecoveryItems()
+        lastErrorMessage = message
+    }
     func refreshRecoveryItems() { recoveryItems = queue.orderedItems.filter { switch $0.state { case .interruptedBetweenSaveAndDelete, .interruptedDuringSave: true; default: false } } }
     func persistQueue() {
         do {

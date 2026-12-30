@@ -171,8 +171,12 @@ public struct PresetEncodeProfile: Sendable, Equatable {
     }
 
     /// Returns `true` when encoding HDR source media with the selected codec will convert HDR to SDR.
-    public func requiresHDRToSDRWarning(sourceIsHDR: Bool, codec: VideoCodec) -> Bool {
-        sourceIsHDR && codec == .h264
+    public func requiresHDRToSDRWarning(
+        sourceIsHDR: Bool,
+        codec: VideoCodec,
+        hasUnknownHDRColorProfile: Bool = false
+    ) -> Bool {
+        sourceIsHDR && (codec == .h264 || hasUnknownHDRColorProfile)
     }
 }
 
