@@ -473,11 +473,11 @@ public enum PostSaveVerifier: Sendable {
             }
         }
 
-        if source.isFavorite && saved.favoriteMatched == false {
+        if source.isFavorite && saved.favoriteMatched != true {
             reasons.append(.favoriteMismatch)
         }
 
-        if !source.userAlbumIDs.isEmpty && saved.albumsMatched == false {
+        if !source.userAlbumIDs.isEmpty && saved.albumsMatched != true {
             reasons.append(.albumMembershipMismatch)
         }
 

@@ -36,6 +36,70 @@ public enum DefectiveCleanupGuardResult: Sendable, Equatable {
     case savedCopyMissing
 }
 
+/// Pure confirmation policy carried across multi-step confirmation sheets (cellular re-prompt, post-download warnings, resumed jobs).
+public struct EncodeConfirmationPolicy: Sendable, Equatable {
+    public let preserveGPS: Bool
+    public let warnings: [MediaWarning]
+    public let confirmedWarnings: Set<MediaWarning>
+    public let resolvedLocalURL: URL?
+    public let resolvedSourceFingerprint: String?
+    public let resumedQueueAssetID: String?
+
+    public init(
+        preserveGPS: Bool,
+        warnings: [MediaWarning],
+        confirmedWarnings: Set<MediaWarning> = [],
+        resolvedLocalURL: URL? = nil,
+        resolvedSourceFingerprint: String? = nil,
+        resumedQueueAssetID: String? = nil
+    ) {
+        self.preserveGPS = preserveGPS
+        self.warnings = warnings
+        self.confirmedWarnings = confirmedWarnings
+        self.resolvedLocalURL = resolvedLocalURL
+        self.resolvedSourceFingerprint = resolvedSourceFingerprint
+        self.resumedQueueAssetID = resumedQueueAssetID
+    }
+
+    public func addingCellularWarning() -> EncodeConfirmationPolicy {
+        let updatedWarnings = warnings.contains(.inCloudCellularDownload)
+            ? warnings
+            : warnings + [.inCloudCellularDownload]
+        return EncodeConfirmationPolicy(
+            preserveGPS: preserveGPS,
+            warnings: updatedWarnings,
+            confirmedWarnings: confirmedWarnings,
+            resolvedLocalURL: resolvedLocalURL,
+            resolvedSourceFingerprint: resolvedSourceFingerprint,
+            resumedQueueAssetID: resumedQueueAssetID
+        )
+    }
+
+    public func withPostDownloadWarnings(
+        _ newWarnings: [MediaWarning],
+        resolvedLocalURL: URL,
+        resolvedSourceFingerprint: String?
+    ) -> EncodeConfirmationPolicy {
+        EncodeConfirmationPolicy(
+            preserveGPS: preserveGPS,
+            warnings: newWarnings,
+            confirmedWarnings: confirmedWarnings.union(warnings),
+            resolvedLocalURL: resolvedLocalURL,
+            resolvedSourceFingerprint: resolvedSourceFingerprint,
+            resumedQueueAssetID: resumedQueueAssetID
+        )
+    }
+}
+
+public struct QueueRecoveryLoadResult: Sendable, Equatable {
+    public let queue: BatchQueueStateMachine
+    public let placeholders: [String: String]
+    public let unpairedJournalEntries: [PendingSaveJournalEntry]
+    public let queueLoadFailed: Bool
+    public let mutated: Bool
+    public let error: String?
+}
+
 /// Pure, deterministic boundary guards shared by `AppViewModel`, `AppSystemHelpers`, and `PhotoLibraryActor`
 /// so critical safety invariants can be verified directly in offline SwiftPM tests.
 public enum SafetyGuards: Sendable {
@@ -101,9 +165,13 @@ public enum SafetyGuards: Sendable {
             break
         }
 
-        // Check exact revision fingerprint when captured.
-        if let expectedFingerprint = expected.sourceRevisionFingerprint, !expectedFingerprint.isEmpty {
-            guard currentFingerprint == expectedFingerprint else { return false }
+        // Require a non-empty revision fingerprint; legacy records lacking revision proof cannot authorize deletion.
+        guard let expectedFingerprint = expected.sourceRevisionFingerprint,
+              !expectedFingerprint.isEmpty,
+              !currentFingerprint.isEmpty,
+              currentFingerprint == expectedFingerprint
+        else {
+            return false
         }
 
         // Check modification date if persisted.
@@ -131,6 +199,19 @@ public enum SafetyGuards: Sendable {
         }
 
         return true
+    }
+
+    /// Validates that a pre-resolved local URL's captured revision fingerprint still matches the live Photos asset.
+    public static func resolvedSourceFingerprintMatches(
+        expectedFingerprint: String?,
+        currentFingerprint: String?
+    ) -> Bool {
+        guard let expectedFingerprint, !expectedFingerprint.isEmpty,
+              let currentFingerprint, !currentFingerprint.isEmpty
+        else {
+            return false
+        }
+        return expectedFingerprint == currentFingerprint
     }
 
     // MARK: - C02: Keeper-Dependency Tracking Independent of Visible Groups
@@ -228,15 +309,15 @@ public enum SafetyGuards: Sendable {
             && activeSheetConfirmationID == confirmationID
     }
 
-    // MARK: - C07 + R2-5: Attempt-Matched Journal Merge
+    // MARK: - C07 + R2-5: Attempt-Matched Journal Merge & Safe Recovery Load
 
     public static func mergeJournalIntoQueue(
         queue: inout BatchQueueStateMachine,
         entries: [PendingSaveJournalEntry],
         now: Date = Date()
-    ) -> (matchedPlaceholders: [String: String], orphanOriginalIDs: [String], mutated: Bool) {
+    ) -> (matchedPlaceholders: [String: String], orphanAttemptIDs: [UUID], mutated: Bool) {
         var matchedPlaceholders: [String: String] = [:]
-        var orphanOriginalIDs: [String] = []
+        var orphanAttemptIDs: [UUID] = []
         var mutated = false
 
         for entry in entries {
@@ -244,7 +325,7 @@ public enum SafetyGuards: Sendable {
                   let recordAttemptID = record.activeAttemptID,
                   recordAttemptID == entry.attemptID
             else {
-                orphanOriginalIDs.append(entry.originalAssetID)
+                orphanAttemptIDs.append(entry.attemptID)
                 continue
             }
 
@@ -258,7 +339,7 @@ public enum SafetyGuards: Sendable {
                     mutated = true
                     matchedPlaceholders[entry.originalAssetID] = entry.placeholderAssetID
                 } else {
-                    orphanOriginalIDs.append(entry.originalAssetID)
+                    orphanAttemptIDs.append(entry.attemptID)
                 }
 
             case let .savingToPhotos(placeholderAssetID: existing?) where existing == entry.placeholderAssetID:
@@ -271,11 +352,100 @@ public enum SafetyGuards: Sendable {
                 matchedPlaceholders[entry.originalAssetID] = entry.placeholderAssetID
 
             default:
-                orphanOriginalIDs.append(entry.originalAssetID)
+                orphanAttemptIDs.append(entry.attemptID)
             }
         }
 
-        return (matchedPlaceholders, orphanOriginalIDs, mutated)
+        return (matchedPlaceholders, orphanAttemptIDs, mutated)
+    }
+
+    /// Loads persisted queue and placeholder journal without ever discarding recovery entries on unreadable queue or failed backup.
+    public static func loadQueueWithJournalRecovery(
+        queueStore: QueuePersistenceStore,
+        journal: PlaceholderJournalStore,
+        supportDir: URL,
+        now: Date = Date()
+    ) -> QueueRecoveryLoadResult {
+        var queue = BatchQueueStateMachine()
+        var queueLoadFailed = false
+        var errorMessage: String?
+
+        do {
+            queue = try queueStore.load()
+        } catch {
+            queueLoadFailed = true
+            let queueURL = queueStore.fileURL
+            if FileManager.default.fileExists(atPath: queueURL.path),
+               let rawData = try? Data(contentsOf: queueURL),
+               !rawData.isEmpty
+            {
+                let corruptURL = supportDir.appendingPathComponent("shrinkroll-queue.corrupt.json")
+                do {
+                    try rawData.write(to: corruptURL, options: .atomic)
+                    let backupSize = (try? corruptURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1
+                    if FileManager.default.fileExists(atPath: corruptURL.path), backupSize == rawData.count {
+                        try? FileManager.default.removeItem(at: queueURL)
+                        errorMessage = "Saved queue file was corrupt and backed up to shrinkroll-queue.corrupt.json."
+                    } else {
+                        errorMessage = "Saved queue file backup verification failed; original queue file was left intact."
+                    }
+                } catch {
+                    errorMessage = "Saved queue file could not be backed up (\(error.localizedDescription)); original queue file was left intact."
+                }
+            } else {
+                errorMessage = "Saved queue file could not be read and was left intact."
+            }
+        }
+
+        var placeholders: [String: String] = [:]
+        var unpairedJournalEntries: [PendingSaveJournalEntry] = []
+        var mutated = false
+
+        do {
+            let entries = try journal.loadAll()
+            if queueLoadFailed {
+                // Never prune ANY journal entries when the queue failed to load!
+                unpairedJournalEntries = entries
+                if !entries.isEmpty {
+                    let note = "Preserved \(entries.count) saved-copy recovery journal record(s). Check Photos before retrying."
+                    errorMessage = errorMessage.map { "\($0) \(note)" } ?? note
+                }
+            } else {
+                let merged = mergeJournalIntoQueue(queue: &queue, entries: entries, now: now)
+                placeholders = merged.matchedPlaceholders
+                if merged.mutated { mutated = true }
+                for orphanAttemptID in merged.orphanAttemptIDs {
+                    try? journal.remove(attemptID: orphanAttemptID)
+                }
+            }
+        } catch {
+            let journalMsg = "Could not load placeholder recovery journal: \(error.localizedDescription)"
+            errorMessage = errorMessage.map { "\($0) \(journalMsg)" } ?? journalMsg
+        }
+
+        if !queue.recoverOnLaunch(now: now).isEmpty {
+            mutated = true
+        }
+
+        return QueueRecoveryLoadResult(
+            queue: queue,
+            placeholders: placeholders,
+            unpairedJournalEntries: unpairedJournalEntries,
+            queueLoadFailed: queueLoadFailed,
+            mutated: mutated,
+            error: errorMessage
+        )
+    }
+
+    // MARK: - C15: Inspection Publishing Guard
+
+    public static func canPublishInspection(
+        capturedGeneration: UInt64,
+        currentGeneration: UInt64,
+        originalExists: Bool,
+        savedExists: Bool
+    ) -> Bool {
+        capturedGeneration == currentGeneration && originalExists && savedExists
     }
 
     // MARK: - C09: Defective Copy Cleanup Guard

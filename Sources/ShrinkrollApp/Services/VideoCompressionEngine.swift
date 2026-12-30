@@ -7,19 +7,163 @@ import ShrinkrollCore
 import VideoToolbox
 
 public actor VideoCompressionEngine {
+    private final class EventChannel: Sendable {
+        private struct State: Sendable {
+            var buffer: [CompressionProgressEvent] = []
+            var head: Int = 0
+            var finished = false
+            var terminated = false
+            var waiter: CheckedContinuation<CompressionProgressEvent?, Never>?
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
+
+        @discardableResult
+        func yield(_ event: CompressionProgressEvent) -> Bool {
+            enum YieldAction { case delivered(CheckedContinuation<CompressionProgressEvent?, Never>), enqueued, terminated }
+            let action: YieldAction = state.withLock { s in
+                guard !s.finished, !s.terminated else { return .terminated }
+                if let w = s.waiter {
+                    s.waiter = nil
+                    return .delivered(w)
+                }
+                s.buffer.append(event)
+                return .enqueued
+            }
+            switch action {
+            case let .delivered(waiter):
+                waiter.resume(returning: event)
+                return true
+            case .enqueued:
+                return true
+            case .terminated:
+                return false
+            }
+        }
+
+        func finish() {
+            let waiter: CheckedContinuation<CompressionProgressEvent?, Never>? = state.withLock { s in
+                s.finished = true
+                let w = s.waiter
+                s.waiter = nil
+                return w
+            }
+            waiter?.resume(returning: nil)
+        }
+
+        func terminate() {
+            let waiter: CheckedContinuation<CompressionProgressEvent?, Never>? = state.withLock { s in
+                s.terminated = true
+                s.finished = true
+                s.buffer.removeAll()
+                s.head = 0
+                let w = s.waiter
+                s.waiter = nil
+                return w
+            }
+            waiter?.resume(returning: nil)
+        }
+
+        func next() async -> CompressionProgressEvent? {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let immediate: CompressionProgressEvent?? = state.withLock { s in
+                        if s.head < s.buffer.count {
+                            let item = s.buffer[s.head]
+                            s.head += 1
+                            if s.head == s.buffer.count {
+                                s.buffer.removeAll(keepingCapacity: false)
+                                s.head = 0
+                            }
+                            return .some(item)
+                        }
+                        if s.finished || s.terminated {
+                            return .some(nil)
+                        }
+                        s.waiter = continuation
+                        return nil
+                    }
+                    if let immediate {
+                        continuation.resume(returning: immediate)
+                    }
+                }
+            } onCancel: {
+                self.terminate()
+            }
+        }
+    }
+
+    private final class StreamLease: Sendable {
+        let streamID: UUID
+        let cancelFlag: OSAllocatedUnfairLock<Bool>
+        let unclaimedExports: OSAllocatedUnfairLock<[UUID: URL]>
+        let channel: EventChannel
+        let taskBox = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
+
+        init(
+            streamID: UUID,
+            cancelFlag: OSAllocatedUnfairLock<Bool>,
+            unclaimedExports: OSAllocatedUnfairLock<[UUID: URL]>,
+            channel: EventChannel
+        ) {
+            self.streamID = streamID
+            self.cancelFlag = cancelFlag
+            self.unclaimedExports = unclaimedExports
+            self.channel = channel
+        }
+
+        func cancelAndCleanupUnclaimed() {
+            cancelFlag.withLock { $0 = true }
+            taskBox.withLock { $0 }?.cancel()
+            channel.terminate()
+            if let url = unclaimedExports.withLock({ $0.removeValue(forKey: streamID) }) {
+                VideoCompressionEngine.removeFileIfExists(url)
+            }
+        }
+
+        deinit {
+            cancelAndCleanupUnclaimed()
+        }
+    }
+
     private var activeTask: Task<Void, Never>?
     private var cancelFlag: OSAllocatedUnfairLock<Bool>?
+    private var activeStreamID: UUID?
+    private let unclaimedExports = OSAllocatedUnfairLock<[UUID: URL]>(initialState: [:])
 
     public init() {}
 
+    public func claimFinishedExport(_ url: URL) {
+        unclaimedExports.withLock { map in
+            for (sid, pending) in map where pending == url {
+                map.removeValue(forKey: sid)
+            }
+        }
+    }
+
     public func cancelCurrent() {
-        cancelFlag?.withLock { $0 = true }; activeTask?.cancel(); activeTask = nil; cancelFlag = nil
+        cancelFlag?.withLock { $0 = true }
+        activeTask?.cancel()
+        if let sid = activeStreamID, let url = unclaimedExports.withLock({ $0.removeValue(forKey: sid) }) {
+            Self.removeFileIfExists(url)
+        }
+        activeTask = nil
+        cancelFlag = nil
+        activeStreamID = nil
     }
 
     public func cancelCurrentAndWait() async {
         cancelFlag?.withLock { $0 = true }
-        let taskToAwait = activeTask; taskToAwait?.cancel(); activeTask = nil; cancelFlag = nil
+        let taskToAwait = activeTask
+        let streamIDToClean = activeStreamID
+        taskToAwait?.cancel()
+        activeTask = nil
+        cancelFlag = nil
+        activeStreamID = nil
         if let taskToAwait { await taskToAwait.value }
+        if let sid = streamIDToClean, let url = unclaimedExports.withLock({ $0.removeValue(forKey: sid) }) {
+            Self.removeFileIfExists(url)
+        }
     }
 
     public func compressVideo(
@@ -27,20 +171,34 @@ public actor VideoCompressionEngine {
         sourceBytes: Int64, trimRange: TrimRange?, preserveGPS: Bool
     ) -> AsyncStream<CompressionProgressEvent> {
         cancelCurrent()
+        let streamID = UUID()
         let localCancelFlag = OSAllocatedUnfairLock(initialState: false)
+        let registry = self.unclaimedExports
+        let channel = EventChannel()
+        let lease = StreamLease(streamID: streamID, cancelFlag: localCancelFlag, unclaimedExports: registry, channel: channel)
         self.cancelFlag = localCancelFlag
+        self.activeStreamID = streamID
 
-        return AsyncStream { continuation in
-            let task = Task.detached(priority: .userInitiated) {
-                await Self.executePipeline(
-                    sourceURL: sourceURL, preset: preset, codec: codec, sourceBytes: sourceBytes,
-                    trimRange: trimRange, preserveGPS: preserveGPS,
-                    cancelFlag: localCancelFlag, continuation: continuation
-                )
-            }
-            self.activeTask = task
-            continuation.onTermination = { _ in localCancelFlag.withLock { $0 = true }; task.cancel() }
+        let task = Task.detached(priority: .userInitiated) {
+            await Self.executePipeline(
+                sourceURL: sourceURL, preset: preset, codec: codec, sourceBytes: sourceBytes,
+                trimRange: trimRange, preserveGPS: preserveGPS,
+                streamID: streamID, unclaimedExports: registry,
+                cancelFlag: localCancelFlag, channel: channel
+            )
         }
+        lease.taskBox.withLock { $0 = task }
+        self.activeTask = task
+
+        return AsyncStream<CompressionProgressEvent>(
+            unfolding: { [lease, channel] in
+                _ = lease
+                return await channel.next()
+            },
+            onCancel: {
+                lease.cancelAndCleanupUnclaimed()
+            }
+        )
     }
 
     // MARK: - Pipeline Types
@@ -68,27 +226,28 @@ public actor VideoCompressionEngine {
     private nonisolated static func executePipeline(
         sourceURL: URL, preset: CompressionPreset, codec: VideoCodec,
         sourceBytes: Int64, trimRange: TrimRange?, preserveGPS: Bool,
+        streamID: UUID, unclaimedExports: OSAllocatedUnfairLock<[UUID: URL]>,
         cancelFlag: OSAllocatedUnfairLock<Bool>,
-        continuation: AsyncStream<CompressionProgressEvent>.Continuation
+        channel: EventChannel
     ) async {
-        defer { continuation.finish() }
-        if isCancelled(cancelFlag) { continuation.yield(.cancelled); return }
+        defer { channel.finish() }
+        if isCancelled(cancelFlag) { channel.yield(.cancelled); return }
 
         if trimRange == nil, let targetCap = preset.targetCapBytes,
            BitrateCalculator.isAlreadyWithinCap(sourceBytes: sourceBytes, targetCapBytes: targetCap) {
-            continuation.yield(.alreadyWithinCap); return
+            channel.yield(.alreadyWithinCap); return
         }
 
         let inspection: SourceInspection
         do { inspection = try await inspectSource(url: sourceURL) }
-        catch is CancellationError { continuation.yield(.cancelled); return }
-        catch { continuation.yield(.failed(error.localizedDescription)); return }
+        catch is CancellationError { channel.yield(.cancelled); return }
+        catch { channel.yield(.failed(error.localizedDescription)); return }
 
         let startSeconds: TimeInterval, effectiveDuration: TimeInterval
         if let trimRange {
             let clampedEnd = min(trimRange.endSeconds, inspection.durationSeconds)
             guard clampedEnd > trimRange.startSeconds else {
-                continuation.yield(.failed("Selected trim range is outside the video duration.")); return
+                channel.yield(.failed("Selected trim range is outside the video duration.")); return
             }
             startSeconds = trimRange.startSeconds; effectiveDuration = clampedEnd - trimRange.startSeconds
         } else { startSeconds = 0; effectiveDuration = inspection.durationSeconds }
@@ -102,7 +261,7 @@ public actor VideoCompressionEngine {
                 hasAudio: inspection.hasAudio, sourceBytes: trimRange == nil ? sourceBytes : nil
             ) {
             case .cannotFit(let maxDuration, _):
-                continuation.yield(.failed("Clip is too long for \(DecimalByteFormatter.format(targetCapBytes)). Trim to \(Int(maxDuration))s or shorter.")); return
+                channel.yield(.failed("Clip is too long for \(DecimalByteFormatter.format(targetCapBytes)). Trim to \(Int(maxDuration))s or shorter.")); return
             case .fit(let videoBps, let audioBps, let estBytes):
                 currentVideoBitrate = videoBps; audioBitrate = audioBps; estimatedOutputBytes = estBytes
             }
@@ -125,7 +284,7 @@ public actor VideoCompressionEngine {
         if case .insufficient(let required, let available, _) = FreeSpaceGuard.evaluate(
             availableBytes: availableTemporaryStorageBytes(), estimatedOutputBytes: estimatedOutputBytes
         ) {
-            continuation.yield(.insufficientSpace(requiredBytes: required, availableBytes: available)); return
+            channel.yield(.insufficientSpace(requiredBytes: required, availableBytes: available)); return
         }
 
         let (outWidth, outHeight) = computeOutputDimensions(
@@ -138,7 +297,7 @@ public actor VideoCompressionEngine {
 
         var isRetry = false
         while true {
-            if isCancelled(cancelFlag) { continuation.yield(.cancelled); return }
+            if isCancelled(cancelFlag) { channel.yield(.cancelled); return }
             let outputURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("shrinkroll-video-\(UUID().uuidString)")
                 .appendingPathExtension(fileExtension)
@@ -150,14 +309,14 @@ public actor VideoCompressionEngine {
             )
 
             do {
-                try await runTranscode(config: config, cancelFlag: cancelFlag) { continuation.yield(.progress($0)) }
+                try await runTranscode(config: config, cancelFlag: cancelFlag) { channel.yield(.progress($0)) }
             } catch is CancellationError {
-                removeFileIfExists(outputURL); continuation.yield(.cancelled); return
+                removeFileIfExists(outputURL); channel.yield(.cancelled); return
             } catch {
-                removeFileIfExists(outputURL); continuation.yield(.failed(error.localizedDescription)); return
+                removeFileIfExists(outputURL); channel.yield(.failed(error.localizedDescription)); return
             }
 
-            if isCancelled(cancelFlag) { removeFileIfExists(outputURL); continuation.yield(.cancelled); return }
+            if isCancelled(cancelFlag) { removeFileIfExists(outputURL); channel.yield(.cancelled); return }
 
             let actualBytes = fileSizeBytes(at: outputURL)
             if let targetCapBytes = preset.targetCapBytes {
@@ -168,20 +327,22 @@ public actor VideoCompressionEngine {
                 case .compliant(let bytes, _):
                     await finalizeAndEmit(outputURL: outputURL, outputBytes: bytes, sourceBytes: sourceBytes,
                                           preserveGPS: preserveGPS, expectedHDRTransfer: preserveHDR ? inspection.hdrTransferFunction : nil,
-                                          cancelFlag: cancelFlag, continuation: continuation)
+                                          streamID: streamID, unclaimedExports: unclaimedExports,
+                                          cancelFlag: cancelFlag, channel: channel)
                     return
                 case .retryRecommended(let retryBps, _, _):
                     removeFileIfExists(outputURL); isRetry = true; currentVideoBitrate = retryBps
-                    continuation.yield(.retrying(newVideoBitrateBps: retryBps)); continue
+                    channel.yield(.retrying(newVideoBitrateBps: retryBps)); continue
                 case .exceededCap(let overBytes, let capBytes):
-                    removeFileIfExists(outputURL); continuation.yield(.exceededCap(actualBytes: overBytes, targetCapBytes: capBytes)); return
+                    removeFileIfExists(outputURL); channel.yield(.exceededCap(actualBytes: overBytes, targetCapBytes: capBytes)); return
                 case .invalidOutput:
-                    removeFileIfExists(outputURL); continuation.yield(.failed("Encoded video output was empty.")); return
+                    removeFileIfExists(outputURL); channel.yield(.failed("Encoded video output was empty.")); return
                 }
             } else {
                 await finalizeAndEmit(outputURL: outputURL, outputBytes: actualBytes, sourceBytes: sourceBytes,
                                       preserveGPS: preserveGPS, expectedHDRTransfer: preserveHDR ? inspection.hdrTransferFunction : nil,
-                                      cancelFlag: cancelFlag, continuation: continuation)
+                                      streamID: streamID, unclaimedExports: unclaimedExports,
+                                      cancelFlag: cancelFlag, channel: channel)
                 return
             }
         }
@@ -190,35 +351,49 @@ public actor VideoCompressionEngine {
     private nonisolated static func finalizeAndEmit(
         outputURL: URL, outputBytes: Int64, sourceBytes: Int64, preserveGPS: Bool,
         expectedHDRTransfer: String?,
-        cancelFlag: OSAllocatedUnfairLock<Bool>, continuation: AsyncStream<CompressionProgressEvent>.Continuation
+        streamID: UUID, unclaimedExports: OSAllocatedUnfairLock<[UUID: URL]>,
+        cancelFlag: OSAllocatedUnfairLock<Bool>, channel: EventChannel
     ) async {
         guard outputBytes > 0 else {
-            removeFileIfExists(outputURL); continuation.yield(.failed("Encoded video output was empty.")); return
+            removeFileIfExists(outputURL); channel.yield(.failed("Encoded video output was empty.")); return
         }
         if sourceBytes > 0 && outputBytes >= sourceBytes {
-            removeFileIfExists(outputURL); continuation.yield(.notSmallerThanOriginal(actualBytes: outputBytes, sourceBytes: sourceBytes)); return
+            removeFileIfExists(outputURL); channel.yield(.notSmallerThanOriginal(actualBytes: outputBytes, sourceBytes: sourceBytes)); return
         }
         if !preserveGPS {
             do {
                 if try await hasLocationMetadata(url: outputURL) {
                     removeFileIfExists(outputURL)
-                    continuation.yield(.failed(ShrinkrollServiceError.metadataStripFailed("Location metadata remained in exported video.").localizedDescription)); return
+                    channel.yield(.failed(ShrinkrollServiceError.metadataStripFailed("Location metadata remained in exported video.").localizedDescription)); return
                 }
             } catch {
                 removeFileIfExists(outputURL)
-                continuation.yield(.failed(ShrinkrollServiceError.metadataStripFailed(error.localizedDescription).localizedDescription)); return
+                channel.yield(.failed(ShrinkrollServiceError.metadataStripFailed(error.localizedDescription).localizedDescription)); return
             }
         }
-        if isCancelled(cancelFlag) { removeFileIfExists(outputURL); continuation.yield(.cancelled); return }
+        if isCancelled(cancelFlag) { removeFileIfExists(outputURL); channel.yield(.cancelled); return }
         let outputTransfer = await inspectHDRTransferFunction(url: outputURL)
         let actualHDRPreserved: Bool = {
-            guard let expectedHDRTransfer else { return false }
+            guard let expectedHDRTransfer,
+                  !expectedHDRTransfer.isEmpty,
+                  !expectedHDRTransfer.hasSuffix("Unknown")
+            else { return false }
             return outputTransfer == expectedHDRTransfer
         }()
-        if isCancelled(cancelFlag) { removeFileIfExists(outputURL); continuation.yield(.cancelled); return }
-        continuation.yield(.progress(1.0))
-        if case .terminated = continuation.yield(.finished(outputURL: outputURL, outputBytes: outputBytes, wasHDRPreserved: actualHDRPreserved)) {
-            removeFileIfExists(outputURL)
+        if isCancelled(cancelFlag) { removeFileIfExists(outputURL); channel.yield(.cancelled); return }
+        channel.yield(.progress(1.0))
+        unclaimedExports.withLock { $0[streamID] = outputURL }
+        if isCancelled(cancelFlag) {
+            if let unclaimed = unclaimedExports.withLock({ $0.removeValue(forKey: streamID) }) {
+                removeFileIfExists(unclaimed)
+            }
+            channel.yield(.cancelled)
+            return
+        }
+        if !channel.yield(.finished(outputURL: outputURL, outputBytes: outputBytes, wasHDRPreserved: actualHDRPreserved)) {
+            if let unclaimed = unclaimedExports.withLock({ $0.removeValue(forKey: streamID) }) {
+                removeFileIfExists(unclaimed)
+            }
         }
     }
 
@@ -446,17 +621,27 @@ public actor VideoCompressionEngine {
         return nil
     }
 
-    private nonisolated static func detectHDRTransferLabel(from descriptions: [CMFormatDescription]) -> String? {
-        if descriptions.contains(where: { CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_DolbyVisionHEVC }) {
-            return "DolbyVision"
+    public nonisolated static func detectHDRTransferLabel(from descriptions: [CMFormatDescription]) -> String? {
+        let hasDolbyVision = descriptions.contains {
+            CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_DolbyVisionHEVC
         }
+        var baseTransfer: String?
         for desc in descriptions {
             guard let ext = CMFormatDescriptionGetExtensions(desc) as? [CFString: Any],
                   let transfer = ext[kCMFormatDescriptionExtension_TransferFunction] as? String else { continue }
-            if transfer == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String) { return "PQ" }
-            if transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String) { return "HLG" }
+            if transfer == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String) {
+                baseTransfer = "PQ"
+                break
+            }
+            if transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String) {
+                baseTransfer = "HLG"
+                break
+            }
         }
-        return nil
+        if hasDolbyVision {
+            return "DolbyVision+\(baseTransfer ?? "Unknown")"
+        }
+        return baseTransfer
     }
 
     public nonisolated static func inspectHDRTransferFunction(url: URL) async -> String? {

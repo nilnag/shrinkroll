@@ -52,11 +52,14 @@ struct PendingEncodeConfirmation: Identifiable, Sendable {
     let kind: MediaKind
     let preset: CompressionPreset
     let codec: VideoCodec
+    let preserveGPS: Bool
     let originalBytes: Int64?
     let warnings: [MediaWarning]
     let trimRange: TrimRange?
     var confirmedWarnings: Set<MediaWarning> = []
     var resolvedLocalURL: URL? = nil
+    var resolvedSourceFingerprint: String? = nil
+    var resumedQueueAssetID: String? = nil
     let confirmationID: UUID = UUID()
 }
 
@@ -83,7 +86,13 @@ struct VerificationDisplayDetails: Sendable {
     let hadUserAlbums: Bool
     let captionVerifiedOnOS: Bool
     let presetLabel: String
+    let expectedHDR: Bool
     let sourceHDRTransfer: String?
+    let hasRevisionProof: Bool
+    let originalPixelWidth: Int?
+    let originalPixelHeight: Int?
+    let savedPixelWidth: Int?
+    let savedPixelHeight: Int?
 }
 
 struct BatchQueueBuildResult: Sendable {
@@ -220,6 +229,13 @@ struct CompressionStatusBannersView: View {
                 message: "\(viewModel.recoveryItems.count) item(s) finished saving before the app closed. Re-verify without re-encoding.",
                 tint: ShrinkrollPalette.pineAccent, actionTitle: "Review & Recover",
                 action: { viewModel.openRecoverySheet() }
+            )
+        }
+        if !viewModel.unpairedJournalEntries.isEmpty {
+            CalmBannerView(
+                systemImage: "externaldrive.badge.exclamationmark", title: "Saved Copy Recovery Records Preserved",
+                message: "\(viewModel.unpairedJournalEntries.count) saved-copy journal record(s) were preserved after a queue read issue. Check Photos before retrying those items.",
+                tint: ShrinkrollPalette.cautionAccent
             )
         }
         if !viewModel.interruptedRestartItems.isEmpty && !viewModel.isEncoding {
@@ -364,33 +380,13 @@ enum AppSystemHelpers {
     }
     static func loadPersistedQueue(
         queueStore: QueuePersistenceStore, journal: PlaceholderJournalStore, supportDir: URL
-    ) -> (queue: BatchQueueStateMachine, placeholders: [String: String], mutated: Bool, error: String?) {
-        var queue: BatchQueueStateMachine
-        var errorMessage: String?
-        do { queue = try queueStore.load() } catch {
-            let corrupt = supportDir.appendingPathComponent("shrinkroll-queue.corrupt.json")
-            try? FileManager.default.removeItem(at: corrupt)
-            try? FileManager.default.copyItem(at: queueStore.fileURL, to: corrupt)
-            queue = BatchQueueStateMachine()
-            errorMessage = "Saved queue file was unreadable and backed up to shrinkroll-queue.corrupt.json."
-        }
-        var placeholders: [String: String] = [:]
-        var mutated = false
-        do {
-            let entries = try journal.loadAll()
-            let merged = SafetyGuards.mergeJournalIntoQueue(queue: &queue, entries: entries)
-            placeholders = merged.matchedPlaceholders
-            if merged.mutated { mutated = true }
-            for orphanID in merged.orphanOriginalIDs {
-                try? journal.remove(originalAssetID: orphanID)
-            }
-        } catch { errorMessage = "Could not load placeholder recovery journal: \(error.localizedDescription)" }
-        if !queue.recoverOnLaunch().isEmpty { mutated = true }
-        return (queue, placeholders, mutated, errorMessage)
+    ) -> QueueRecoveryLoadResult {
+        SafetyGuards.loadQueueWithJournalRecovery(queueStore: queueStore, journal: journal, supportDir: supportDir)
     }
     static func verificationDetails(
         for receipt: VerifiedSaveReceipt, inspection: SavedAssetInspection, job: CompressionJobSpec?,
-        expectedFavorite: Bool, expectedAlbums: [String], fallbackPreset: CompressionPreset, captionOSAvailable: Bool
+        expectedFavorite: Bool, expectedAlbums: [String], expectedHDR: Bool,
+        fallbackPreset: CompressionPreset, captionOSAvailable: Bool
     ) -> VerificationDisplayDetails {
         if let job {
             return VerificationDisplayDetails(
@@ -401,7 +397,13 @@ enum AppSystemHelpers {
                 hadCaption: (job.source.caption?.isEmpty == false), hadFavorite: expectedFavorite,
                 hadUserAlbums: !expectedAlbums.isEmpty, captionVerifiedOnOS: captionOSAvailable,
                 presetLabel: job.preset.displayName,
-                sourceHDRTransfer: job.source.hdrTransferFunction
+                expectedHDR: expectedHDR,
+                sourceHDRTransfer: job.source.hdrTransferFunction,
+                hasRevisionProof: (job.source.sourceRevisionFingerprint?.isEmpty == false),
+                originalPixelWidth: job.source.pixelWidth,
+                originalPixelHeight: job.source.pixelHeight,
+                savedPixelWidth: inspection.pixelWidth,
+                savedPixelHeight: inspection.pixelHeight
             )
         }
         return VerificationDisplayDetails(
@@ -409,7 +411,13 @@ enum AppSystemHelpers {
             originalBytes: inspection.descriptor.outputBytes + receipt.savedBytes, outputBytes: inspection.descriptor.outputBytes,
             hasAudio: true, hadCreationDate: true, preserveGPS: true, hadLocation: true, hadCaption: false,
             hadFavorite: true, hadUserAlbums: false, captionVerifiedOnOS: captionOSAvailable, presetLabel: fallbackPreset.displayName,
-            sourceHDRTransfer: "HLG"
+            expectedHDR: true,
+            sourceHDRTransfer: "HLG",
+            hasRevisionProof: true,
+            originalPixelWidth: nil,
+            originalPixelHeight: nil,
+            savedPixelWidth: inspection.pixelWidth,
+            savedPixelHeight: inspection.pixelHeight
         )
     }
     static func purgeRevokedGroups(_ groups: [SimilarPhotoGroup], validIDs: Set<String>) -> [SimilarPhotoGroup] {
@@ -541,10 +549,10 @@ enum DemoFixtures {
     static func makeVerifiedSheet(captionOSAvailable: Bool) -> ActiveSheet? {
         let date = Date(timeIntervalSince1970: 1_766_500_000)
         let coord = Coordinate2D(latitude: 37.7749, longitude: -122.4194)
-        let src = SourceMediaDescriptor(assetID: "demo-v1", kind: .video, originalBytes: 842_000_000, durationSeconds: 142, videoTrackCount: 1, audioTrackCount: 1, creationDate: date, location: coord, caption: nil, isFavorite: true, userAlbumIDs: [], isHDR: true, hdrTransferFunction: "HLG")
+        let src = SourceMediaDescriptor(assetID: "demo-v1", kind: .video, originalBytes: 842_000_000, durationSeconds: 142, videoTrackCount: 1, audioTrackCount: 1, creationDate: date, location: coord, caption: nil, pixelWidth: 3840, pixelHeight: 2160, sourceRevisionFingerprint: "demo-fp-v1", isFavorite: true, userAlbumIDs: [], isHDR: true, hdrTransferFunction: "HLG")
         let saved = SavedAssetDescriptor(assetID: "demo-v1-out", existsLocally: true, isPlayableOrDecodable: true, outputBytes: 118_400_000, durationSeconds: 142, videoTrackCount: 1, playableAudioTrackCount: 1, creationDate: date, location: coord, caption: nil, favoriteMatched: true, albumsMatched: true, hdrTransferFunction: "HLG")
         guard case let .passed(receipt) = PostSaveVerifier.verify(source: src, saved: saved, expectation: EncodeExpectation(preserveGPS: true, verifyCaption: captionOSAvailable)) else { return nil }
-        return .verification(receipt: receipt, inspection: SavedAssetInspection(descriptor: saved, favoriteMatched: true, albumsMatched: true, colorPreserved: true, hdrTransferFunction: "HLG"))
+        return .verification(receipt: receipt, inspection: SavedAssetInspection(descriptor: saved, favoriteMatched: true, albumsMatched: true, colorPreserved: true, sourceRevisionFingerprint: "demo-saved-fp-v1", hdrTransferFunction: "HLG", pixelWidth: 1920, pixelHeight: 1080))
     }
 }
 #endif

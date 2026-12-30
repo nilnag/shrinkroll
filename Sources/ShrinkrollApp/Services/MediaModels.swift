@@ -232,6 +232,8 @@ public struct SavedAssetInspection: Sendable, Equatable {
     public let modificationDate: Date?
     public let sourceRevisionFingerprint: String?
     public let hdrTransferFunction: String?
+    public let pixelWidth: Int?
+    public let pixelHeight: Int?
 
     public init(
         descriptor: SavedAssetDescriptor,
@@ -240,7 +242,9 @@ public struct SavedAssetInspection: Sendable, Equatable {
         colorPreserved: Bool?,
         modificationDate: Date? = nil,
         sourceRevisionFingerprint: String? = nil,
-        hdrTransferFunction: String? = nil
+        hdrTransferFunction: String? = nil,
+        pixelWidth: Int? = nil,
+        pixelHeight: Int? = nil
     ) {
         self.descriptor = descriptor
         self.favoriteMatched = favoriteMatched
@@ -249,6 +253,8 @@ public struct SavedAssetInspection: Sendable, Equatable {
         self.modificationDate = modificationDate
         self.sourceRevisionFingerprint = sourceRevisionFingerprint
         self.hdrTransferFunction = hdrTransferFunction
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
     }
 }
 
@@ -302,6 +308,7 @@ public enum ShrinkrollServiceError: Error, Sendable, Equatable, LocalizedError {
     case inCloudRequiresDownload
     case downloadFailed(String)
     case saveFailed(String)
+    case ambiguousSave(String)
     case encodeFailed(String)
     case invalidMedia(String)
     case metadataStripFailed(String)
@@ -321,6 +328,8 @@ public enum ShrinkrollServiceError: Error, Sendable, Equatable, LocalizedError {
             return "Failed to load media from Photos: \(detail)"
         case .saveFailed(let detail):
             return "Failed to update Photos library: \(detail)"
+        case .ambiguousSave(let detail):
+            return detail
         case .encodeFailed(let detail):
             return "Compression failed: \(detail)"
         case .invalidMedia(let detail):

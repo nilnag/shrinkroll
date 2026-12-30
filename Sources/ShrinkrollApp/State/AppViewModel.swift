@@ -40,6 +40,7 @@ final class AppViewModel {
     var isCheckingConfirmationNetwork = false
     var activeTab = 0
     var recoveryItems: [QueueItemRecord] = []
+    var unpairedJournalEntries: [PendingSaveJournalEntry] = []
     var activeSheet: ActiveSheet? {
         didSet {
             let nextConfirmID: UUID? = if case let .preEncodeConfirm(c) = activeSheet { c.confirmationID } else { nil }
@@ -74,6 +75,7 @@ final class AppViewModel {
     @ObservationIgnored var journalPlaceholders: [String: String] = [:]
     @ObservationIgnored var lastInspectionBySavedID: [String: SavedAssetInspection] = [:]
     @ObservationIgnored var bulkDuplicateKeeperByID: [String: String] = [:]
+    @ObservationIgnored var nonDurableSavedIDs: Set<String> = []
     @ObservationIgnored var libraryLoadGeneration: UInt64 = 0
 
     init(
@@ -97,7 +99,7 @@ final class AppViewModel {
         #endif
         AppSystemHelpers.sweepAbandonedTempFiles()
         let loaded = AppSystemHelpers.loadPersistedQueue(queueStore: queueStore, journal: placeholderJournal, supportDir: support)
-        queue = loaded.queue; journalPlaceholders = loaded.placeholders
+        queue = loaded.queue; journalPlaceholders = loaded.placeholders; unpairedJournalEntries = loaded.unpairedJournalEntries
         if let err = loaded.error { lastErrorMessage = err }
         if loaded.mutated { persistQueue() }
         refreshRecoveryItems()
@@ -134,6 +136,10 @@ final class AppViewModel {
         if let activeEncodingAssetID { ids.insert(activeEncodingAssetID) }
         ids.formUnion(journalPlaceholders.keys)
         ids.formUnion(journalPlaceholders.values)
+        for entry in unpairedJournalEntries {
+            ids.insert(entry.originalAssetID)
+            ids.insert(entry.placeholderAssetID)
+        }
         return ids
     }
 
@@ -198,10 +204,17 @@ final class AppViewModel {
                 activeSheet = .trim(TrimPromptContext(id: video.id, title: videoDisplayTitle(video), sourceDuration: video.durationSeconds, maxDurationSeconds: maxDur, targetCapBytes: target, preset: selectedPreset)); return
             }
         }
-        if result.requiresConfirmationBeforeEncode {
-            activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(id: video.id, title: videoDisplayTitle(video), kind: .video, preset: selectedPreset, codec: defaultCodec, originalBytes: video.knownByteSize, warnings: result.warnings, trimRange: trimRange)); return
+        var warnings = result.warnings
+        if video.isHDR, defaultCodec == .hevc, video.hasVerifiedTrackCounts,
+           (video.hdrTransferFunction == nil || video.hdrTransferFunction?.hasSuffix("Unknown") == true),
+           !warnings.contains(.hdrToSDRConversion)
+        {
+            warnings.append(.hdrToSDRConversion)
         }
-        startVideoCompression(assetID: video.id, preset: selectedPreset, codec: defaultCodec, preserveGPS: preserveGPS, trimRange: trimRange, allowNetwork: false, confirmedWarnings: [], resolvedLocalURL: nil)
+        if !warnings.isEmpty {
+            activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(id: video.id, title: videoDisplayTitle(video), kind: .video, preset: selectedPreset, codec: defaultCodec, preserveGPS: self.preserveGPS, originalBytes: video.knownByteSize, warnings: warnings, trimRange: trimRange)); return
+        }
+        startVideoCompression(assetID: video.id, preset: selectedPreset, codec: defaultCodec, preserveGPS: self.preserveGPS, trimRange: trimRange, allowNetwork: false, confirmedWarnings: [], resolvedLocalURL: nil, resolvedSourceFingerprint: nil)
     }
 
     func prepareBatchVideoCompression(_ videoIDs: [String]) {
@@ -256,7 +269,7 @@ final class AppViewModel {
         lastErrorMessage = nil
         if routeExistingQueueRecordIfActive(assetID: photo.id) { return }
         let result = eligibility(for: photo); guard result.canCompress else { return }
-        activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(id: photo.id, title: photoDisplayTitle(photo), kind: .photo, preset: selectedPreset, codec: defaultCodec, originalBytes: photo.knownByteSize, warnings: result.warnings, trimRange: nil))
+        activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(id: photo.id, title: photoDisplayTitle(photo), kind: .photo, preset: selectedPreset, codec: defaultCodec, preserveGPS: self.preserveGPS, originalBytes: photo.knownByteSize, warnings: result.warnings, trimRange: nil))
     }
 
     func startConfirmPendingEncode(_ c: PendingEncodeConfirmation) {
@@ -309,7 +322,23 @@ final class AppViewModel {
             ) else { return }
             cellularStatus = latestStatus
             if cellularStatus == .cellular || cellularStatus == .unknown {
-                activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(id: c.id, title: c.title, kind: c.kind, preset: c.preset, codec: c.codec, originalBytes: c.originalBytes, warnings: c.warnings + [.inCloudCellularDownload], trimRange: c.trimRange, confirmedWarnings: c.confirmedWarnings, resolvedLocalURL: c.resolvedLocalURL))
+                let policy = EncodeConfirmationPolicy(
+                    preserveGPS: c.preserveGPS,
+                    warnings: c.warnings,
+                    confirmedWarnings: c.confirmedWarnings,
+                    resolvedLocalURL: c.resolvedLocalURL,
+                    resolvedSourceFingerprint: c.resolvedSourceFingerprint,
+                    resumedQueueAssetID: c.resumedQueueAssetID
+                ).addingCellularWarning()
+                activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
+                    id: c.id, title: c.title, kind: c.kind, preset: c.preset, codec: c.codec,
+                    preserveGPS: policy.preserveGPS, originalBytes: c.originalBytes,
+                    warnings: policy.warnings, trimRange: c.trimRange,
+                    confirmedWarnings: policy.confirmedWarnings,
+                    resolvedLocalURL: policy.resolvedLocalURL,
+                    resolvedSourceFingerprint: policy.resolvedSourceFingerprint,
+                    resumedQueueAssetID: policy.resumedQueueAssetID
+                ))
                 return
             }
         }
@@ -321,10 +350,27 @@ final class AppViewModel {
             isTaskCancelled: Task.isCancelled
         ) else { return }
 
+        if let resumedID = c.resumedQueueAssetID,
+           case .interruptedForRestart = queue.items[resumedID]?.state
+        {
+            try? queue.restartInterrupted(for: resumedID)
+            try? queue.markSaveFailed(for: resumedID, reason: "Replaced by confirmed job.")
+            try? queue.removeItem(for: resumedID)
+            persistQueue()
+        }
+
         activeSheet = nil
         if c.kind == .video {
-            startVideoCompression(assetID: c.id, preset: c.preset, codec: c.codec, preserveGPS: preserveGPS, trimRange: c.trimRange, allowNetwork: wantsDownload, confirmedWarnings: c.confirmedWarnings.union(c.warnings), resolvedLocalURL: c.resolvedLocalURL)
-        } else { startPhotoCompression(assetID: c.id, preset: c.preset, codec: c.codec, preserveGPS: preserveGPS, allowNetwork: wantsDownload) }
+            startVideoCompression(
+                assetID: c.id, preset: c.preset, codec: c.codec, preserveGPS: c.preserveGPS,
+                trimRange: c.trimRange, allowNetwork: wantsDownload,
+                confirmedWarnings: c.confirmedWarnings.union(c.warnings),
+                resolvedLocalURL: c.resolvedLocalURL,
+                resolvedSourceFingerprint: c.resolvedSourceFingerprint
+            )
+        } else {
+            startPhotoCompression(assetID: c.id, preset: c.preset, codec: c.codec, preserveGPS: c.preserveGPS, allowNetwork: wantsDownload)
+        }
     }
 
     func cancelActiveEncode() { activeProgress = 0; cancelInFlightWork(status: "Compression cancelled.", endBgTask: false) }
@@ -432,19 +478,34 @@ final class AppViewModel {
     func acceptVerifiedDelete(for receipt: VerifiedSaveReceipt) async {
         guard !isDecisionInFlight else { return }; isDecisionInFlight = true; defer { isDecisionInFlight = false }
         if isDemoMode { ledger.addPending(receipt.savedBytes); activeSheet = nil; return }
+        if nonDurableSavedIDs.contains(receipt.savedAssetID) {
+            do {
+                try persistQueueOrThrow()
+                nonDurableSavedIDs.remove(receipt.savedAssetID)
+            } catch {
+                lastErrorMessage = "Saved-copy state could not be persisted to disk. Original deletion is blocked until persistence succeeds."
+                return
+            }
+        }
         guard let record = queue.items[receipt.originalAssetID], case let .readyForDeletePrompt(stored) = record.state, stored == receipt else {
             activeSheet = nil
             lastErrorMessage = "Verification receipt is no longer current. Your original was kept untouched."; return
         }
-        let fresh = await fetchInspection(for: record.job, savedID: receipt.savedAssetID)
+        guard let expectedOrigFP = record.job.source.sourceRevisionFingerprint, !expectedOrigFP.isEmpty else {
+            lastErrorMessage = "Original revision could not be verified for this legacy record. Keep Both is required."
+            return
+        }
+        let meta = expectedMetadata(for: record.job)
+        let fresh = await fetchInspection(for: record.job, savedID: receipt.savedAssetID, metaOverride: meta)
         let origOK = await photoLibrary.isAssetMatchingRevision(assetID: receipt.originalAssetID, expected: record.job.source)
-        guard let fresh else {
+        guard let fresh, let expectedSavedFP = fresh.sourceRevisionFingerprint, !expectedSavedFP.isEmpty else {
             try? queue.markDeleteDeclined(for: receipt.originalAssetID); finishDecisionCleanup(for: receipt.originalAssetID)
             activeSheet = nil
             lastErrorMessage = "Saved copy or original changed in Photos. Your original was kept untouched."
             startNextQueuedJobIfIdle(); return
         }
-        let outcome = PostSaveVerifier.verify(source: record.job.source, saved: fresh.descriptor, expectation: record.job.expectation)
+        let effectiveSource = effectiveVerificationSource(for: record.job, meta: meta)
+        let outcome = PostSaveVerifier.verify(source: effectiveSource, saved: fresh.descriptor, expectation: record.job.expectation)
         guard origOK, case let .passed(freshReceipt) = outcome, freshReceipt == receipt else {
             try? queue.markDeleteDeclined(for: receipt.originalAssetID); finishDecisionCleanup(for: receipt.originalAssetID)
             activeSheet = nil
@@ -455,8 +516,8 @@ final class AppViewModel {
             try await photoLibrary.moveOriginalToRecentlyDeletedVerified(
                 originalID: receipt.originalAssetID,
                 savedID: receipt.savedAssetID,
-                expectedOriginalFingerprint: record.job.source.sourceRevisionFingerprint,
-                expectedSavedFingerprint: fresh.sourceRevisionFingerprint
+                expectedOriginalFingerprint: expectedOrigFP,
+                expectedSavedFingerprint: expectedSavedFP
             )
             try queue.markDeleteAccepted(for: receipt.originalAssetID); finishDecisionCleanup(for: receipt.originalAssetID)
             ledger.addPending(receipt.savedBytes); persistLedger(); activeSheet = nil
@@ -528,7 +589,10 @@ final class AppViewModel {
             lastErrorMessage = "Saved copy identifier was not recorded before interruption. Check Photos for an existing copy before choosing Retry From Start."
             return
         }
-        let inspection = await fetchInspection(for: record.job, savedID: targetSavedID)
+        let gen = libraryLoadGeneration
+        let meta = expectedMetadata(for: record.job)
+        let inspection = await fetchInspection(for: record.job, savedID: targetSavedID, metaOverride: meta)
+        guard gen == libraryLoadGeneration else { return }
         if case .interruptedDuringSave = record.state {
             guard inspection != nil else {
                 // Inconclusive lookup: do NOT clear journal or auto-retry; keep unresolved for explicit user choice.
@@ -542,9 +606,27 @@ final class AppViewModel {
             do { try queue.transition(record.id, to: .verifyingSavedAsset(savedAssetID: targetSavedID)) } catch { lastErrorMessage = "Could not advance recovery state."; return }
         }
         do {
-            let outcome = try queue.verifyAndAdvance(for: record.id, saved: inspection?.descriptor); persistQueue(); refreshRecoveryItems()
+            let outcome = try queue.verifyAndAdvance(
+                for: record.id,
+                saved: inspection?.descriptor,
+                effectiveFavorite: meta.fav,
+                effectiveUserAlbumIDs: meta.albums
+            )
+            persistQueue(); refreshRecoveryItems()
             switch outcome {
-            case let .passed(receipt): if let inspection { lastInspectionBySavedID[receipt.savedAssetID] = inspection; activeSheet = .verification(receipt: receipt, inspection: inspection) }
+            case let .passed(receipt):
+                if let inspection {
+                    let origExists = await photoLibrary.assetExists(id: record.id)
+                    let savedExists = await photoLibrary.assetExists(id: receipt.savedAssetID)
+                    guard SafetyGuards.canPublishInspection(
+                        capturedGeneration: gen,
+                        currentGeneration: libraryLoadGeneration,
+                        originalExists: origExists,
+                        savedExists: savedExists
+                    ) else { return }
+                    lastInspectionBySavedID[receipt.savedAssetID] = inspection
+                    activeSheet = .verification(receipt: receipt, inspection: inspection)
+                }
             case let .failed(reasons):
                 let origExists = isDemoMode ? true : await photoLibrary.assetExists(id: record.id)
                 if origExists {
@@ -563,9 +645,28 @@ final class AppViewModel {
     func openPendingDecision(_ record: QueueItemRecord) async {
         switch record.state {
         case let .readyForDeletePrompt(receipt):
-            let origOK = isDemoMode ? true : (await photoLibrary.isAssetMatchingRevision(assetID: receipt.originalAssetID, expected: record.job.source))
-            if let fresh = await fetchInspection(for: record.job, savedID: receipt.savedAssetID) {
-                let outcome = PostSaveVerifier.verify(source: record.job.source, saved: fresh.descriptor, expectation: record.job.expectation)
+            let gen = libraryLoadGeneration
+            let meta = expectedMetadata(for: record.job)
+            let hasRevisionProof = (record.job.source.sourceRevisionFingerprint?.isEmpty == false)
+            let origOK: Bool
+            if isDemoMode {
+                origOK = true
+            } else if hasRevisionProof {
+                origOK = await photoLibrary.isAssetMatchingRevision(assetID: receipt.originalAssetID, expected: record.job.source)
+            } else {
+                origOK = await photoLibrary.assetExists(id: receipt.originalAssetID)
+            }
+            if let fresh = await fetchInspection(for: record.job, savedID: receipt.savedAssetID, metaOverride: meta) {
+                let origExists = isDemoMode ? true : await photoLibrary.assetExists(id: receipt.originalAssetID)
+                let savedExists = isDemoMode ? true : await photoLibrary.assetExists(id: receipt.savedAssetID)
+                guard isDemoMode || SafetyGuards.canPublishInspection(
+                    capturedGeneration: gen,
+                    currentGeneration: libraryLoadGeneration,
+                    originalExists: origExists,
+                    savedExists: savedExists
+                ) else { return }
+                let effectiveSource = effectiveVerificationSource(for: record.job, meta: meta)
+                let outcome = PostSaveVerifier.verify(source: effectiveSource, saved: fresh.descriptor, expectation: record.job.expectation)
                 if origOK, case let .passed(freshReceipt) = outcome, freshReceipt == receipt {
                     lastInspectionBySavedID[receipt.savedAssetID] = fresh
                     activeSheet = .verification(receipt: receipt, inspection: fresh)
@@ -575,6 +676,7 @@ final class AppViewModel {
                     startNextQueuedJobIfIdle()
                 }
             } else {
+                guard isDemoMode || gen == libraryLoadGeneration else { return }
                 try? queue.markDeleteDeclined(for: receipt.originalAssetID); finishDecisionCleanup(for: receipt.originalAssetID)
                 lastErrorMessage = "Saved copy is no longer available in Photos. Original was kept untouched."
                 startNextQueuedJobIfIdle()
@@ -617,7 +719,15 @@ final class AppViewModel {
         activeSheet = .preview(originalURL: urls.original, savedURL: urls.saved, originalBytes: d.originalBytes, outputBytes: d.outputBytes, kind: d.kind, label: d.title, wasHDRPreserved: inspection.colorPreserved, isDemoSample: isDemoMode, receipt: receipt)
     }
     func returnToVerification(for receipt: VerifiedSaveReceipt) { if let cached = lastInspectionBySavedID[receipt.savedAssetID] { activeSheet = .verification(receipt: receipt, inspection: cached) } else if let record = queue.items[receipt.originalAssetID] { Task { await openPendingDecision(record) } } else { activeSheet = nil } }
-    func verificationDetails(for receipt: VerifiedSaveReceipt, inspection: SavedAssetInspection) -> VerificationDisplayDetails { let job = queue.items[receipt.originalAssetID]?.job; let m = job.map { expectedMetadata(for: $0) } ?? (fav: false, albums: [], hdr: false, hdrTransfer: nil); return AppSystemHelpers.verificationDetails(for: receipt, inspection: inspection, job: job, expectedFavorite: m.fav, expectedAlbums: m.albums, fallbackPreset: selectedPreset, captionOSAvailable: isCaptionVerificationAvailable) }
+    func verificationDetails(for receipt: VerifiedSaveReceipt, inspection: SavedAssetInspection) -> VerificationDisplayDetails {
+        let job = queue.items[receipt.originalAssetID]?.job
+        let m = job.map { expectedMetadata(for: $0) } ?? (fav: false, albums: [], hdr: false, hdrTransfer: nil)
+        return AppSystemHelpers.verificationDetails(
+            for: receipt, inspection: inspection, job: job,
+            expectedFavorite: m.fav, expectedAlbums: m.albums, expectedHDR: m.hdr,
+            fallbackPreset: selectedPreset, captionOSAvailable: isCaptionVerificationAvailable
+        )
+    }
     func confirmEmptiedRecentlyDeleted() { guard ledger.pendingBytes > 0 else { return }; ledger.movePendingToConfirmed(ledger.pendingBytes); if !isDemoMode { persistLedger() } }
     func requestReviewIfEligible(verifiedSavedBytes: Int64, hadErrorOrCancel: Bool) async {
         #if DEBUG

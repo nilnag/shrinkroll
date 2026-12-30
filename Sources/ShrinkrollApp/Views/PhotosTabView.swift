@@ -11,6 +11,8 @@ struct PhotosTabView: View {
     @State private var pendingTriageDeleteIDs: [String] = []
     @State private var isBatchSelectingPhotos = false
     @State private var selectedPhotoIDs: Set<String> = []
+    @State private var showBatchPhotoDisclosure = false
+    @State private var pendingBatchPhotoIDs: [String] = []
 
     var body: some View {
         NavigationStack {
@@ -51,6 +53,24 @@ struct PhotosTabView: View {
                 }
             } message: {
                 Text(PostSaveVerifier.iCloudDeleteWarningMessage)
+            }
+            .confirmationDialog(
+                "Compress \(pendingBatchPhotoIDs.count) Selected Photo(s)?",
+                isPresented: $showBatchPhotoDisclosure,
+                titleVisibility: .visible
+            ) {
+                Button("Continue & Queue \(pendingBatchPhotoIDs.count) Photo(s)") {
+                    let ordered = pendingBatchPhotoIDs
+                    pendingBatchPhotoIDs = []
+                    selectedPhotoIDs.removeAll()
+                    isBatchSelectingPhotos = false
+                    viewModel.prepareBatchPhotoCompression(ordered)
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingBatchPhotoIDs = []
+                }
+            } message: {
+                Text("Photos larger than 2560 px on the longest edge are resized to 2560 px max. HDR gain maps are not carried over into re-encoded still photos.")
             }
         }
     }
@@ -378,9 +398,9 @@ struct PhotosTabView: View {
                         let ordered = viewModel.largePhotosSorted
                             .map(\.id)
                             .filter { selectedPhotoIDs.contains($0) }
-                        selectedPhotoIDs.removeAll()
-                        isBatchSelectingPhotos = false
-                        viewModel.prepareBatchPhotoCompression(ordered)
+                        guard !ordered.isEmpty else { return }
+                        pendingBatchPhotoIDs = ordered
+                        showBatchPhotoDisclosure = true
                     } label: {
                         Text("Queue Selected")
                             .frame(minHeight: 44)

@@ -101,20 +101,46 @@ public final class PlaceholderJournalStore: Sendable {
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             return []
         }
+
+        let data: Data
         do {
-            let data = try Data(contentsOf: fileURL)
-            return try JSONDecoder().decode([PendingSaveJournalEntry].self, from: data)
+            data = try Data(contentsOf: fileURL)
         } catch {
-            // Atomically back up corrupt journal and remove the broken file so subsequent records succeed cleanly.
+            // Leave fileURL completely untouched on temporary or permission I/O errors.
+            throw ShrinkrollServiceError.saveFailed(
+                "Could not read placeholder journal: \(error.localizedDescription)"
+            )
+        }
+
+        do {
+            return try JSONDecoder().decode([PendingSaveJournalEntry].self, from: data)
+        } catch is DecodingError {
+            // ONLY on corrupt JSON: atomically back up, verify backup exists and matches byte size, then remove.
             let backupURL = fileURL
                 .deletingLastPathComponent()
                 .appendingPathComponent("shrinkroll-placeholders.corrupt.json")
-            if let raw = try? Data(contentsOf: fileURL) {
-                try? raw.write(to: backupURL, options: .atomic)
+            do {
+                try data.write(to: backupURL, options: .atomic)
+                let backupSize = (try? backupURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1
+                guard FileManager.default.fileExists(atPath: backupURL.path), backupSize == data.count else {
+                    throw ShrinkrollServiceError.saveFailed(
+                        "Placeholder journal backup verification failed; original journal file was left intact."
+                    )
+                }
+            } catch let error as ShrinkrollServiceError {
+                throw error
+            } catch {
+                throw ShrinkrollServiceError.saveFailed(
+                    "Placeholder journal backup failed (\(error.localizedDescription)); original journal file was left intact."
+                )
             }
             try? FileManager.default.removeItem(at: fileURL)
             throw ShrinkrollServiceError.saveFailed(
-                "Placeholder journal was unreadable and backed up to shrinkroll-placeholders.corrupt.json."
+                "Placeholder journal was corrupt and backed up to shrinkroll-placeholders.corrupt.json."
+            )
+        } catch {
+            throw ShrinkrollServiceError.saveFailed(
+                "Could not decode placeholder journal: \(error.localizedDescription)"
             )
         }
     }

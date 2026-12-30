@@ -326,6 +326,7 @@ final class MediaServicesTests: XCTestCase {
             case .cancelled:
                 sawTerminal = true
             case let .finished(url, _, _):
+                await engine.claimFinishedExport(url)
                 lastFinished = url
                 sawTerminal = true
             case .failed, .notSmallerThanOriginal, .exceededCap, .alreadyWithinCap, .insufficientSpace:
@@ -429,7 +430,9 @@ final class MediaServicesTests: XCTestCase {
             sourceBytes: fileSize(sourceURL), trimRange: nil, preserveGPS: preserveGPS
         ) {
             switch event {
-            case let .finished(url, _, _): finishedURL = url
+            case let .finished(url, _, _):
+                await engine.claimFinishedExport(url)
+                finishedURL = url
             case let .failed(reason): errorMsg = reason
             case let .notSmallerThanOriginal(a, s): errorMsg = "notSmaller(\(a) vs \(s))"
             case let .exceededCap(a, c): errorMsg = "exceededCap(\(a) vs \(c))"

@@ -312,6 +312,8 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
     public mutating func verifyAndAdvance(
         for id: String,
         saved: SavedAssetDescriptor?,
+        effectiveFavorite: Bool? = nil,
+        effectiveUserAlbumIDs: [String]? = nil,
         now: Date = Date()
     ) throws -> VerificationOutcome {
         guard var record = items[id] else {
@@ -341,8 +343,34 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
             )
         }
 
+        let verificationSource: SourceMediaDescriptor
+        if effectiveFavorite != nil || effectiveUserAlbumIDs != nil {
+            let src = record.job.source
+            verificationSource = SourceMediaDescriptor(
+                assetID: src.assetID,
+                kind: src.kind,
+                originalBytes: src.originalBytes,
+                durationSeconds: src.durationSeconds,
+                videoTrackCount: src.videoTrackCount,
+                audioTrackCount: src.audioTrackCount,
+                creationDate: src.creationDate,
+                location: src.location,
+                caption: src.caption,
+                modificationDate: src.modificationDate,
+                pixelWidth: src.pixelWidth,
+                pixelHeight: src.pixelHeight,
+                sourceRevisionFingerprint: src.sourceRevisionFingerprint,
+                isFavorite: effectiveFavorite ?? src.isFavorite,
+                userAlbumIDs: effectiveUserAlbumIDs ?? src.userAlbumIDs,
+                isHDR: src.isHDR,
+                hdrTransferFunction: src.hdrTransferFunction
+            )
+        } else {
+            verificationSource = record.job.source
+        }
+
         let outcome = PostSaveVerifier.verify(
-            source: record.job.source,
+            source: verificationSource,
             saved: saved,
             expectation: record.job.expectation
         )

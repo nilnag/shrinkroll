@@ -241,6 +241,15 @@ struct PostSaveVerificationSheet: View {
                         Text(details.title).font(.title3.weight(.semibold))
                         Text("\(DecimalByteFormatter.format(details.originalBytes)) → \(DecimalByteFormatter.format(details.outputBytes)) (saves \(DecimalByteFormatter.format(receipt.savedBytes)))")
                             .font(.subheadline.weight(.medium)).foregroundStyle(ShrinkrollPalette.pineAccent).monospacedDigit()
+                        if let ow = details.originalPixelWidth, let oh = details.originalPixelHeight,
+                           let sw = details.savedPixelWidth, let sh = details.savedPixelHeight,
+                           (ow != sw || oh != sh)
+                        {
+                            Text("\(ow)×\(oh) → \(sw)×\(sh)")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
                     }
                     VStack(alignment: .leading, spacing: 8) {
                         checkRow(details.kind == .video ? "Saved Copy Re-Fetched & Playable" : "Saved Copy Re-Fetched & Decodable", inspection.descriptor.isPlayableOrDecodable)
@@ -264,6 +273,8 @@ struct PostSaveVerificationSheet: View {
                                 return "Converted to SDR"
                             }()
                             checkRow(colorLabel, colorOK)
+                        } else if details.expectedHDR || details.sourceHDRTransfer != nil {
+                            checkRow("HDR Preservation Unverified", false)
                         }
                         if details.hadCaption {
                             checkRow(details.captionVerifiedOnOS ? "Caption Verified (iOS 27+)" : "Caption Not Carried Over (iOS 17–26 has no public write API)", details.captionVerifiedOnOS)
@@ -283,6 +294,14 @@ struct PostSaveVerificationSheet: View {
                     .buttonStyle(.bordered).tint(ShrinkrollPalette.slateAccent)
                     .disabled(isLoadingCompare || viewModel.isDecisionInFlight)
 
+                    if !details.hasRevisionProof {
+                        CalmBannerView(
+                            systemImage: "lock.shield",
+                            title: "Legacy Record — Keep Both Required",
+                            message: "Original revision could not be verified for this legacy record. Keep Both is required.",
+                            tint: ShrinkrollPalette.cautionAccent
+                        )
+                    }
                     if receipt.wasTrimmed {
                         CalmBannerView(systemImage: "scissors", title: "Trimmed Copy — Keep Both Recommended", message: receipt.trimmedFootageWarning ?? PostSaveVerifier.trimmedWarningMessage, tint: ShrinkrollPalette.cautionAccent)
                     }
@@ -290,7 +309,10 @@ struct PostSaveVerificationSheet: View {
                     CalmBannerView(systemImage: "icloud.and.arrow.up", title: "Recently Deleted Notice", message: PostSaveVerifier.iCloudDeleteWarningMessage, tint: ShrinkrollPalette.slateAccent)
 
                     VStack(spacing: 10) {
-                        if keepBothPrimary {
+                        if !details.hasRevisionProof {
+                            Button { viewModel.keepBoth(for: receipt.originalAssetID) } label: { Text("Keep Both (Recommended)").frame(maxWidth: .infinity, minHeight: 44) }
+                                .buttonStyle(.borderedProminent).tint(ShrinkrollPalette.pineButton).disabled(viewModel.isDecisionInFlight)
+                        } else if keepBothPrimary {
                             Button { viewModel.keepBoth(for: receipt.originalAssetID) } label: { Text("Keep Both (Recommended)").frame(maxWidth: .infinity, minHeight: 44) }
                                 .buttonStyle(.borderedProminent).tint(ShrinkrollPalette.pineButton).disabled(viewModel.isDecisionInFlight)
                             Button(role: .destructive) { Task { await viewModel.acceptVerifiedDelete(for: receipt) } } label: { Text("Move Original to Recently Deleted").frame(maxWidth: .infinity, minHeight: 44) }

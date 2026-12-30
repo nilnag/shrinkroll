@@ -683,4 +683,112 @@ final class VerifierQueueLedgerTests: XCTestCase {
         try reloaded.markSaveFailed(for: "a-fail", reason: "boom", now: baseDate)
         XCTAssertNil(reloaded.items["a-fail"]?.activeAttemptID)
     }
+
+    func testPostSaveVerifierRequiresPositiveEvidenceForFavoriteAndAlbumsAndLegacyOverrides() throws {
+        // C12: nil favoriteMatched / albumsMatched must fail closed when expected.
+        let favAndAlbumSource = SourceMediaDescriptor(
+            assetID: "orig-pos",
+            kind: .video,
+            originalBytes: 100_000_000,
+            durationSeconds: 30.0,
+            videoTrackCount: 1,
+            audioTrackCount: 1,
+            creationDate: baseDate,
+            location: nil,
+            caption: nil,
+            sourceRevisionFingerprint: "v1|fp",
+            isFavorite: true,
+            userAlbumIDs: ["alb-1"]
+        )
+        let exp = EncodeExpectation(trimRange: nil, targetCapBytes: nil, preserveGPS: true, verifyCaption: false)
+
+        let nilFav = SavedAssetDescriptor(
+            assetID: "saved-pos", existsLocally: true, isPlayableOrDecodable: true,
+            outputBytes: 25_000_000, durationSeconds: 30.0, videoTrackCount: 1,
+            playableAudioTrackCount: 1, creationDate: baseDate, location: nil, caption: nil,
+            favoriteMatched: nil, albumsMatched: true
+        )
+        XCTAssertEqual(
+            PostSaveVerifier.verify(source: favAndAlbumSource, saved: nilFav, expectation: exp),
+            .failed(reasons: [.favoriteMismatch])
+        )
+
+        let nilAlbums = SavedAssetDescriptor(
+            assetID: "saved-pos", existsLocally: true, isPlayableOrDecodable: true,
+            outputBytes: 25_000_000, durationSeconds: 30.0, videoTrackCount: 1,
+            playableAudioTrackCount: 1, creationDate: baseDate, location: nil, caption: nil,
+            favoriteMatched: true, albumsMatched: nil
+        )
+        XCTAssertEqual(
+            PostSaveVerifier.verify(source: favAndAlbumSource, saved: nilAlbums, expectation: exp),
+            .failed(reasons: [.albumMembershipMismatch])
+        )
+
+        let bothNil = SavedAssetDescriptor(
+            assetID: "saved-pos", existsLocally: true, isPlayableOrDecodable: true,
+            outputBytes: 25_000_000, durationSeconds: 30.0, videoTrackCount: 1,
+            playableAudioTrackCount: 1, creationDate: baseDate, location: nil, caption: nil,
+            favoriteMatched: nil, albumsMatched: nil
+        )
+        XCTAssertEqual(
+            PostSaveVerifier.verify(source: favAndAlbumSource, saved: bothNil, expectation: exp),
+            .failed(reasons: [.favoriteMismatch, .albumMembershipMismatch])
+        )
+
+        // Legacy queue record (isFavorite=false, userAlbumIDs=[]) verified with live effective expectations must fail closed on mismatch.
+        var machine = BatchQueueStateMachine()
+        let legacySource = SourceMediaDescriptor(
+            assetID: "legacy-meta",
+            kind: .photo,
+            originalBytes: 5_000_000,
+            durationSeconds: nil,
+            videoTrackCount: 0,
+            audioTrackCount: 0,
+            creationDate: baseDate,
+            location: nil,
+            caption: nil
+        )
+        let legacyJob = CompressionJobSpec(preset: .balanced1080p, codec: .hevc, source: legacySource, expectation: exp)
+        XCTAssertEqual(machine.enqueue(job: legacyJob, now: baseDate), .enqueued)
+        try machine.transition("legacy-meta", to: .encoding(progress: 1.0), now: baseDate)
+        try machine.transition("legacy-meta", to: .savingToPhotos(placeholderAssetID: "sv-legacy"), now: baseDate)
+        try machine.transition("legacy-meta", to: .verifyingSavedAsset(savedAssetID: "sv-legacy"), now: baseDate)
+
+        let failedLegacyOutcome = try machine.verifyAndAdvance(
+            for: "legacy-meta",
+            saved: SavedAssetDescriptor(
+                assetID: "sv-legacy", existsLocally: true, isPlayableOrDecodable: true,
+                outputBytes: 2_000_000, durationSeconds: nil, videoTrackCount: 0,
+                playableAudioTrackCount: 0, creationDate: baseDate, location: nil, caption: nil,
+                favoriteMatched: false, albumsMatched: false
+            ),
+            effectiveFavorite: true,
+            effectiveUserAlbumIDs: ["alb-live"],
+            now: baseDate
+        )
+        XCTAssertEqual(failedLegacyOutcome, .failed(reasons: [.favoriteMismatch, .albumMembershipMismatch]))
+    }
+
+    func testSavingToPhotosTransitionsCleanlyOnThrownImportAndAmbiguousSave() throws {
+        // C16 + C07: Thrown Photos import transitions to .saveFailed; ambiguous save transitions to .interruptedDuringSave(nil).
+        var machine = BatchQueueStateMachine()
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "imp-throw"), now: baseDate), .enqueued)
+        try machine.transition("imp-throw", to: .encoding(progress: 1.0), now: baseDate)
+        try machine.setActiveAttemptID(UUID(), for: "imp-throw", now: baseDate)
+        try machine.transition("imp-throw", to: .savingToPhotos(placeholderAssetID: nil), now: baseDate)
+        try machine.markSaveFailed(for: "imp-throw", reason: "Photos rejected change", now: baseDate)
+        XCTAssertEqual(machine.items["imp-throw"]?.state, .saveFailed(reason: "Photos rejected change"))
+        XCTAssertNil(machine.items["imp-throw"]?.activeAttemptID)
+        // Can be re-enqueued cleanly once out of .savingToPhotos.
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "imp-throw"), now: baseDate), .reEnqueued)
+
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "imp-ambig"), now: baseDate), .enqueued)
+        let ambigAttempt = UUID()
+        try machine.transition("imp-ambig", to: .encoding(progress: 1.0), now: baseDate)
+        try machine.setActiveAttemptID(ambigAttempt, for: "imp-ambig", now: baseDate)
+        try machine.transition("imp-ambig", to: .savingToPhotos(placeholderAssetID: nil), now: baseDate)
+        try machine.transition("imp-ambig", to: .interruptedDuringSave(placeholderAssetID: nil), now: baseDate)
+        XCTAssertEqual(machine.items["imp-ambig"]?.state, .interruptedDuringSave(placeholderAssetID: nil))
+        XCTAssertEqual(machine.items["imp-ambig"]?.activeAttemptID, ambigAttempt)
+    }
 }
