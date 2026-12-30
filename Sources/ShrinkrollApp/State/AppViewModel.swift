@@ -3,16 +3,15 @@ import Observation
 import Photos
 import PhotosUI
 import ShrinkrollCore
-import StoreKit
 import SwiftUI
 import UIKit
 
 @MainActor
 @Observable
 final class AppViewModel {
-    private static let codecKey = "shrinkroll.defaultCodec"
-    private static let gpsKey = "shrinkroll.preserveGPS"
-    private static let reviewKey = "shrinkroll.hasPromptedReview"
+    static let codecKey = "shrinkroll.defaultCodec"
+    static let gpsKey = "shrinkroll.preserveGPS"
+    static let reviewKey = "shrinkroll.hasPromptedReview"
     static let maxThumbnails = 160
 
     var authState: PhotoLibraryAuthState = .notDetermined
@@ -197,19 +196,25 @@ final class AppViewModel {
         lastErrorMessage = nil
         if routeExistingQueueRecordIfActive(assetID: video.id) { return }
         let result = eligibility(for: video); guard result.canCompress else { return }
-        if let cap = selectedPreset.targetCapBytes {
-            if trimRange == nil, let bytes = video.knownByteSize, BitrateCalculator.isAlreadyWithinCap(sourceBytes: bytes, targetCapBytes: cap) {
-                lastErrorMessage = "This video is already within the \(selectedPreset.displayName) cap."; return
-            }
-            if case let .cannotFit(maxDur, target) = BitrateCalculator.calculate(durationSeconds: trimRange?.durationSeconds ?? video.durationSeconds, targetCapBytes: cap, hasAudio: video.audioTrackCount > 0, sourceBytes: video.knownByteSize) {
-                activeSheet = .trim(TrimPromptContext(
-                    id: video.id, title: videoDisplayTitle(video),
-                    sourceDuration: video.durationSeconds, maxDurationSeconds: maxDur,
-                    targetCapBytes: target, preset: selectedPreset,
-                    codec: defaultCodec, preserveGPS: preserveGPS,
-                    resolvedVideo: video
-                )); return
-            }
+        switch SafetyGuards.evaluateCapRequirement(
+            preset: selectedPreset,
+            knownByteSize: video.knownByteSize,
+            durationSeconds: video.durationSeconds,
+            hasAudio: video.audioTrackCount > 0,
+            trimRange: trimRange
+        ) {
+        case .proceed:
+            break
+        case .alreadyWithinCap:
+            lastErrorMessage = "This video is already within the \(selectedPreset.displayName) cap."; return
+        case let .requiresTrim(maxDur, target):
+            activeSheet = .trim(TrimPromptContext(
+                id: video.id, title: videoDisplayTitle(video),
+                sourceDuration: video.durationSeconds, maxDurationSeconds: maxDur,
+                targetCapBytes: target, preset: selectedPreset,
+                codec: defaultCodec, preserveGPS: preserveGPS,
+                resolvedVideo: video
+            )); return
         }
         let warnings = result.warnings
         if !warnings.isEmpty {
@@ -250,47 +255,38 @@ final class AppViewModel {
     func prepareBatchVideoCompression(_ videoIDs: [String]) {
         lastErrorMessage = nil; guard !isEncoding else { return }
         let built = AppSystemHelpers.buildBatchJobs(videoIDs: videoIDs, videos: videos, preset: selectedPreset, codec: defaultCodec, preserveGPS: preserveGPS, isOnCellular: isOnCellular, verifyCaption: isCaptionVerificationAvailable)
-        var enqueued = 0
-        var alreadyInFlight = 0
-        for job in built.jobs {
-            let o = queue.enqueue(job: job)
-            if o == .enqueued || o == .reEnqueued { enqueued += 1 }
-            else if o == .ignoredAlreadyInFlight { alreadyInFlight += 1 }
-        }
-        let totalSkipped = built.skippedCount + alreadyInFlight
-        guard enqueued > 0 else {
-            let detail = built.skipReasonSummary.map { " (\($0))" } ?? ""
-            lastErrorMessage = "No eligible local videos could be batch-queued\(detail)."; return
-        }
-        if totalSkipped > 0 {
-            var reasonParts: [String] = []
-            if let s = built.skipReasonSummary { reasonParts.append(s) }
-            if alreadyInFlight > 0 { reasonParts.append("already queued") }
-            lastErrorMessage = "Queued \(enqueued) video(s). Skipped \(totalSkipped) (\(reasonParts.joined(separator: ", ")))."
-        }
-        persistQueue(); startNextQueuedJobIfIdle()
+        enqueueBatchResult(built, singular: "video", plural: "videos")
     }
 
     func prepareBatchPhotoCompression(_ photoIDs: [String]) {
         lastErrorMessage = nil; guard !isEncoding else { return }
         let built = AppSystemHelpers.buildBatchPhotoJobs(photoIDs: photoIDs, photos: photos, preset: selectedPreset, codec: defaultCodec, preserveGPS: preserveGPS, isOnCellular: isOnCellular, verifyCaption: isCaptionVerificationAvailable)
-        var enqueued = 0
-        var alreadyInFlight = 0
+        enqueueBatchResult(built, singular: "photo", plural: "photos")
+    }
+
+    private func enqueueBatchResult(_ built: BatchQueueBuildResult, singular: String, plural: String) {
+        let unpairedOriginalIDs = Set(unpairedJournalEntries.map(\.originalAssetID))
+        var enqueued = 0, alreadyInFlight = 0, blockedByUnpaired = 0
         for job in built.jobs {
+            if unpairedOriginalIDs.contains(job.originalAssetID) { blockedByUnpaired += 1; continue }
             let o = queue.enqueue(job: job)
             if o == .enqueued || o == .reEnqueued { enqueued += 1 }
             else if o == .ignoredAlreadyInFlight { alreadyInFlight += 1 }
         }
-        let totalSkipped = built.skippedCount + alreadyInFlight
+        let totalSkipped = built.skippedCount + alreadyInFlight + blockedByUnpaired
         guard enqueued > 0 else {
-            let detail = built.skipReasonSummary.map { " (\($0))" } ?? ""
-            lastErrorMessage = "No eligible local photos could be batch-queued\(detail)."; return
+            var reasonParts: [String] = []
+            if let s = built.skipReasonSummary { reasonParts.append(s) }
+            if blockedByUnpaired > 0 { reasonParts.append("unresolved saved-copy recovery record") }
+            let detail = reasonParts.isEmpty ? "" : " (\(reasonParts.joined(separator: ", ")))"
+            lastErrorMessage = "No eligible local \(plural) could be batch-queued\(detail)."; return
         }
         if totalSkipped > 0 {
             var reasonParts: [String] = []
             if let s = built.skipReasonSummary { reasonParts.append(s) }
             if alreadyInFlight > 0 { reasonParts.append("already queued") }
-            lastErrorMessage = "Queued \(enqueued) photo(s). Skipped \(totalSkipped) (\(reasonParts.joined(separator: ", ")))."
+            if blockedByUnpaired > 0 { reasonParts.append("unresolved recovery record") }
+            lastErrorMessage = "Queued \(enqueued) \(singular)(s). Skipped \(totalSkipped) (\(reasonParts.joined(separator: ", ")))."
         }
         persistQueue(); startNextQueuedJobIfIdle()
     }
@@ -699,7 +695,7 @@ final class AppViewModel {
                     ) else { return }
                     lastInspectionBySavedID[receipt.savedAssetID] = inspection
                     lastInspectionGenerationBySavedID[receipt.savedAssetID] = gen
-                    activeSheet = .verification(receipt: receipt, inspection: inspection)
+                    activeSheet = .verification(receipt: receipt, inspection: inspection, capturedGeneration: gen)
                 }
             case let .failed(reasons):
                 let origExists = isDemoMode ? true : await photoLibrary.assetExists(id: record.id)
@@ -746,7 +742,7 @@ final class AppViewModel {
                 if origOK, case let .passed(freshReceipt) = outcome, freshReceipt == receipt {
                     lastInspectionBySavedID[receipt.savedAssetID] = fresh
                     lastInspectionGenerationBySavedID[receipt.savedAssetID] = gen
-                    activeSheet = .verification(receipt: receipt, inspection: fresh)
+                    activeSheet = .verification(receipt: receipt, inspection: fresh, capturedGeneration: gen)
                 } else {
                     let attemptToRetire = queue.items[receipt.originalAssetID]?.activeAttemptID
                     try? queue.markDeleteDeclined(for: receipt.originalAssetID)
@@ -781,86 +777,73 @@ final class AppViewModel {
         default: break
         }
     }
-    func loadComparisonURLs(originalID: String, savedID: String, kind: MediaKind) async -> (original: URL?, saved: URL?) {
-        guard !isDemoMode else { return (nil, nil) }
-        if kind == .video { return (try? await photoLibrary.resolveLocalVideoURL(assetID: originalID, allowNetwork: false), try? await photoLibrary.resolveLocalVideoURL(assetID: savedID, allowNetwork: false)) }
-        return (AppSystemHelpers.writeTempCompareData(try? await photoLibrary.resolveLocalImageData(assetID: originalID, allowNetwork: false)), AppSystemHelpers.writeTempCompareData(try? await photoLibrary.resolveLocalImageData(assetID: savedID, allowNetwork: false)))
-    }
-    func openComparisonForVerification(receipt: VerifiedSaveReceipt, inspection: SavedAssetInspection) async {
-        let gen = libraryLoadGeneration
+    func openComparisonForVerification(
+        receipt: VerifiedSaveReceipt,
+        inspection: SavedAssetInspection,
+        capturedGeneration: UInt64
+    ) async {
+        if !isDemoMode {
+            guard capturedGeneration == libraryLoadGeneration else {
+                lastInspectionBySavedID.removeValue(forKey: receipt.savedAssetID)
+                lastInspectionGenerationBySavedID.removeValue(forKey: receipt.savedAssetID)
+                if let record = queue.items[receipt.originalAssetID] {
+                    await openPendingDecision(record)
+                } else {
+                    activeSheet = nil
+                }
+                return
+            }
+        }
         let d = verificationDetails(for: receipt, inspection: inspection)
         let urls = await loadComparisonURLs(originalID: receipt.originalAssetID, savedID: receipt.savedAssetID, kind: d.kind)
         if !isDemoMode {
             let origExists = await photoLibrary.assetExists(id: receipt.originalAssetID)
             let savedExists = await photoLibrary.assetExists(id: receipt.savedAssetID)
             guard SafetyGuards.canPublishInspection(
-                capturedGeneration: gen,
+                capturedGeneration: capturedGeneration,
                 currentGeneration: libraryLoadGeneration,
                 originalExists: origExists,
                 savedExists: savedExists
             ) else {
                 AppSystemHelpers.cleanupTempCompareURL(urls.original)
                 AppSystemHelpers.cleanupTempCompareURL(urls.saved)
+                lastInspectionBySavedID.removeValue(forKey: receipt.savedAssetID)
+                lastInspectionGenerationBySavedID.removeValue(forKey: receipt.savedAssetID)
                 return
             }
         }
         lastInspectionBySavedID[receipt.savedAssetID] = inspection
-        lastInspectionGenerationBySavedID[receipt.savedAssetID] = gen
+        lastInspectionGenerationBySavedID[receipt.savedAssetID] = capturedGeneration
         activeSheet = .preview(
             originalURL: urls.original, savedURL: urls.saved,
             originalBytes: d.originalBytes, outputBytes: d.outputBytes,
             kind: d.kind, label: d.title,
             wasHDRPreserved: inspection.colorPreserved,
+            outputIsHDR: inspection.outputIsHDR,
             outputHDRTransfer: inspection.hdrTransferFunction,
+            expectedHDR: d.expectedHDR,
+            sourceHDRTransfer: d.sourceHDRTransfer,
             isDemoSample: isDemoMode, receipt: receipt
         )
     }
     func returnToVerification(for receipt: VerifiedSaveReceipt) {
         if let cached = lastInspectionBySavedID[receipt.savedAssetID],
+           let cachedGen = lastInspectionGenerationBySavedID[receipt.savedAssetID],
            isDemoMode || SafetyGuards.canReuseCachedInspection(
-               cachedGeneration: lastInspectionGenerationBySavedID[receipt.savedAssetID],
+               cachedGeneration: cachedGen,
                currentGeneration: libraryLoadGeneration,
                originalAssetID: receipt.originalAssetID,
                savedAssetID: receipt.savedAssetID,
                validLibraryAssetIDs: validLibraryAssetIDs
            )
         {
-            activeSheet = .verification(receipt: receipt, inspection: cached)
+            activeSheet = .verification(receipt: receipt, inspection: cached, capturedGeneration: cachedGen)
+        } else if isDemoMode, let cached = lastInspectionBySavedID[receipt.savedAssetID] {
+            activeSheet = .verification(receipt: receipt, inspection: cached, capturedGeneration: libraryLoadGeneration)
         } else if let record = queue.items[receipt.originalAssetID] {
             Task { await openPendingDecision(record) }
         } else {
             activeSheet = nil
         }
     }
-    func verificationDetails(for receipt: VerifiedSaveReceipt, inspection: SavedAssetInspection) -> VerificationDisplayDetails {
-        let job = queue.items[receipt.originalAssetID]?.job
-        let m = job.map { expectedMetadata(for: $0) } ?? (fav: false, albums: [], hdr: false, hdrTransfer: nil)
-        return AppSystemHelpers.verificationDetails(
-            for: receipt, inspection: inspection, job: job,
-            expectedFavorite: m.fav, expectedAlbums: m.albums, expectedHDR: m.hdr,
-            fallbackPreset: selectedPreset, captionOSAvailable: isCaptionVerificationAvailable
-        )
-    }
-    func confirmEmptiedRecentlyDeleted() { guard ledger.pendingBytes > 0 else { return }; ledger.movePendingToConfirmed(ledger.pendingBytes); if !isDemoMode { persistLedger() } }
-    func requestReviewIfEligible(verifiedSavedBytes: Int64, hadErrorOrCancel: Bool) async {
-        #if DEBUG
-        return
-        #else
-        guard AppSystemHelpers.foregroundActiveWindowScene() != nil else { return }
-        let isProduction: Bool
-        if let txResult = try? await AppTransaction.shared, case let .verified(tx) = txResult, tx.environment == .production {
-            isProduction = true
-        } else {
-            isProduction = false
-        }
-        let isProvisioned = Bundle.main.path(forResource: "embedded", ofType: "mobileprovision") != nil
-        let ctx = ReviewPromptContext(isDebugBuild: false, isTestFlightOrProvisioned: isProvisioned || !isProduction, hasPromptedBefore: defaults.bool(forKey: Self.reviewKey), hadErrorOrCancellation: hadErrorOrCancel, verifiedSavedBytes: verifiedSavedBytes)
-        guard ReviewPromptPolicy.evaluate(ctx) == .requestReview else { return }
-        // Recheck foreground active scene AFTER awaiting StoreKit so backgrounding never consumes the one-shot review key.
-        guard let activeScene = AppSystemHelpers.foregroundActiveWindowScene() else { return }
-        AppStore.requestReview(in: activeScene); defaults.set(true, forKey: Self.reviewKey)
-        #endif
-    }
-    func videoDisplayTitle(_ v: VideoAssetItem) -> String { v.creationDate?.formatted(date: .abbreviated, time: .shortened) ?? "Video Clip" }
-    func photoDisplayTitle(_ p: PhotoAssetItem) -> String { p.creationDate?.formatted(date: .abbreviated, time: .shortened) ?? (p.isScreenshot ? "Screenshot" : "Photo") }
 }

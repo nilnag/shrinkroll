@@ -229,6 +229,7 @@ public struct SavedAssetInspection: Sendable, Equatable {
     public let favoriteMatched: Bool
     public let albumsMatched: Bool
     public let colorPreserved: Bool?
+    public let outputIsHDR: Bool?
     public let modificationDate: Date?
     public let sourceRevisionFingerprint: String?
     public let hdrTransferFunction: String?
@@ -240,6 +241,7 @@ public struct SavedAssetInspection: Sendable, Equatable {
         favoriteMatched: Bool,
         albumsMatched: Bool,
         colorPreserved: Bool?,
+        outputIsHDR: Bool? = nil,
         modificationDate: Date? = nil,
         sourceRevisionFingerprint: String? = nil,
         hdrTransferFunction: String? = nil,
@@ -250,6 +252,7 @@ public struct SavedAssetInspection: Sendable, Equatable {
         self.favoriteMatched = favoriteMatched
         self.albumsMatched = albumsMatched
         self.colorPreserved = colorPreserved
+        self.outputIsHDR = outputIsHDR
         self.modificationDate = modificationDate
         self.sourceRevisionFingerprint = sourceRevisionFingerprint
         self.hdrTransferFunction = hdrTransferFunction

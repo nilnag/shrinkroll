@@ -87,6 +87,7 @@ public struct QueueItemRecord: Sendable, Equatable, Codable, Identifiable {
     public var state: QueueItemState
     public var updatedAt: Date
     public var activeAttemptID: UUID?
+    public var lastResolvedAttemptID: UUID?
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -94,6 +95,7 @@ public struct QueueItemRecord: Sendable, Equatable, Codable, Identifiable {
         case state
         case updatedAt
         case activeAttemptID
+        case lastResolvedAttemptID
     }
 
     public init(
@@ -101,13 +103,15 @@ public struct QueueItemRecord: Sendable, Equatable, Codable, Identifiable {
         job: CompressionJobSpec,
         state: QueueItemState,
         updatedAt: Date,
-        activeAttemptID: UUID? = nil
+        activeAttemptID: UUID? = nil,
+        lastResolvedAttemptID: UUID? = nil
     ) {
         self.id = id
         self.job = job
         self.state = state
         self.updatedAt = updatedAt
         self.activeAttemptID = activeAttemptID
+        self.lastResolvedAttemptID = lastResolvedAttemptID
     }
 
     public init(from decoder: Decoder) throws {
@@ -117,6 +121,7 @@ public struct QueueItemRecord: Sendable, Equatable, Codable, Identifiable {
         self.state = try container.decode(QueueItemState.self, forKey: .state)
         self.updatedAt = try container.decode(Date.self, forKey: .updatedAt)
         self.activeAttemptID = try container.decodeIfPresent(UUID.self, forKey: .activeAttemptID)
+        self.lastResolvedAttemptID = try container.decodeIfPresent(UUID.self, forKey: .lastResolvedAttemptID)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -126,6 +131,7 @@ public struct QueueItemRecord: Sendable, Equatable, Codable, Identifiable {
         try container.encode(state, forKey: .state)
         try container.encode(updatedAt, forKey: .updatedAt)
         try container.encodeIfPresent(activeAttemptID, forKey: .activeAttemptID)
+        try container.encodeIfPresent(lastResolvedAttemptID, forKey: .lastResolvedAttemptID)
     }
 }
 
@@ -297,7 +303,12 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         let resolvedNextState = try validateTransition(for: id, from: record.state, to: nextState)
         record.state = resolvedNextState
         switch resolvedNextState {
-        case .saveFailed, .interruptedForRestart, .queued:
+        case .saveFailed:
+            if let aid = record.activeAttemptID {
+                record.lastResolvedAttemptID = aid
+            }
+            record.activeAttemptID = nil
+        case .interruptedForRestart, .queued:
             record.activeAttemptID = nil
         default:
             break
@@ -397,6 +408,9 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         }
 
         record.state = .completed(savedBytes: receipt.savedBytes, keptBoth: false)
+        if let aid = record.activeAttemptID {
+            record.lastResolvedAttemptID = aid
+        }
         record.activeAttemptID = nil
         record.updatedAt = now
         items[id] = record
@@ -410,6 +424,9 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         switch record.state {
         case .readyForDeletePrompt, .interruptedBetweenSaveAndDelete:
             record.state = .completed(savedBytes: 0, keptBoth: true)
+            if let aid = record.activeAttemptID {
+                record.lastResolvedAttemptID = aid
+            }
             record.activeAttemptID = nil
             record.updatedAt = now
             items[id] = record
@@ -434,6 +451,9 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         }
 
         record.state = .deleteDeclined(savedAssetID: savedAssetID)
+        if let aid = record.activeAttemptID {
+            record.lastResolvedAttemptID = aid
+        }
         record.activeAttemptID = nil
         record.updatedAt = now
         items[id] = record
@@ -452,6 +472,9 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         }
 
         record.state = .completed(savedBytes: receipt?.savedBytes ?? 0, keptBoth: false)
+        if let aid = record.activeAttemptID {
+            record.lastResolvedAttemptID = aid
+        }
         record.activeAttemptID = nil
         record.updatedAt = now
         items[id] = record
@@ -465,6 +488,9 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         switch record.state {
         case .queued, .encoding, .savingToPhotos:
             record.state = .saveFailed(reason: reason)
+            if let aid = record.activeAttemptID {
+                record.lastResolvedAttemptID = aid
+            }
             record.activeAttemptID = nil
             record.updatedAt = now
             items[id] = record
@@ -483,6 +509,9 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         }
 
         if requeue {
+            if let aid = record.activeAttemptID {
+                record.lastResolvedAttemptID = aid
+            }
             record.state = .queued
             record.activeAttemptID = nil
             record.updatedAt = now

@@ -11,9 +11,10 @@ struct CompressionSheetsRouter: View {
         switch sheet {
         case let .preEncodeConfirm(c): PreEncodeConfirmationSheet(confirmation: c)
         case let .trim(ctx): TrimRequiredSheet(context: ctx)
-        case let .preview(orig, saved, origB, outB, kind, label, hdr, outputHDRTransfer, demo, receipt):
-            BeforeAfterPreviewSheet(originalURL: orig, savedURL: saved, originalBytes: origB, outputBytes: outB, kind: kind, label: label, wasHDRPreserved: hdr, outputHDRTransfer: outputHDRTransfer, isDemoSample: demo, receipt: receipt)
-        case let .verification(receipt, inspection): PostSaveVerificationSheet(receipt: receipt, inspection: inspection)
+        case let .preview(orig, saved, origB, outB, kind, label, hdr, outputIsHDR, outputHDRTransfer, expectedHDR, sourceHDRTransfer, demo, receipt):
+            BeforeAfterPreviewSheet(originalURL: orig, savedURL: saved, originalBytes: origB, outputBytes: outB, kind: kind, label: label, wasHDRPreserved: hdr, outputIsHDR: outputIsHDR, outputHDRTransfer: outputHDRTransfer, expectedHDR: expectedHDR, sourceHDRTransfer: sourceHDRTransfer, isDemoSample: demo, receipt: receipt)
+        case let .verification(receipt, inspection, capturedGeneration):
+            PostSaveVerificationSheet(receipt: receipt, inspection: inspection, capturedGeneration: capturedGeneration)
         case let .defectiveCopy(savedID, origID, reasons): DefectiveCopySheet(savedAssetID: savedID, originalAssetID: origID, reasons: reasons)
         case let .recovery(items): RecoverySheet(initialItems: items)
         }
@@ -142,7 +143,8 @@ struct BeforeAfterPreviewSheet: View {
     let originalURL: URL?; let savedURL: URL?
     let originalBytes: Int64; let outputBytes: Int64
     let kind: MediaKind; let label: String
-    let wasHDRPreserved: Bool?; let outputHDRTransfer: String?; let isDemoSample: Bool
+    let wasHDRPreserved: Bool?; let outputIsHDR: Bool?; let outputHDRTransfer: String?
+    let expectedHDR: Bool; let sourceHDRTransfer: String?; let isDemoSample: Bool
     let receipt: VerifiedSaveReceipt?
     @State private var originalPlayer: AVPlayer?; @State private var compressedPlayer: AVPlayer?
     @State private var originalImage: UIImage?; @State private var compressedImage: UIImage?
@@ -158,14 +160,17 @@ struct BeforeAfterPreviewSheet: View {
                         Text(label).font(.title3.weight(.semibold))
                         Spacer()
                         if isDemoSample { StatusBadgePill(text: "Sample Preview", tint: ShrinkrollPalette.slateAccent) }
-                        if let hdr = wasHDRPreserved {
-                            if hdr {
-                                StatusBadgePill(text: "HDR Preserved", tint: ShrinkrollPalette.pineAccent)
-                            } else if let transfer = outputHDRTransfer, !transfer.isEmpty {
-                                StatusBadgePill(text: "HDR Transfer Changed (\(transfer))", tint: ShrinkrollPalette.cautionAccent)
-                            } else {
-                                StatusBadgePill(text: "SDR Output", tint: ShrinkrollPalette.slateAccent)
-                            }
+                        if let hdrInfo = SafetyGuards.hdrDisplayInfo(
+                            colorPreserved: wasHDRPreserved,
+                            outputIsHDR: outputIsHDR,
+                            outputHDRTransfer: outputHDRTransfer,
+                            sourceHDRTransfer: sourceHDRTransfer,
+                            expectedHDR: expectedHDR
+                        ) {
+                            let tint: Color = hdrInfo.isPreserved
+                                ? ShrinkrollPalette.pineAccent
+                                : (hdrInfo.previewBadge == "SDR Output" ? ShrinkrollPalette.slateAccent : ShrinkrollPalette.cautionAccent)
+                            StatusBadgePill(text: hdrInfo.previewBadge, tint: tint)
                         }
                     }
                     HStack(spacing: 12) {
@@ -235,6 +240,7 @@ struct PostSaveVerificationSheet: View {
     @Environment(AppViewModel.self) private var viewModel
     let receipt: VerifiedSaveReceipt
     let inspection: SavedAssetInspection
+    let capturedGeneration: UInt64
     @State private var isLoadingCompare = false
 
     var body: some View {
@@ -269,19 +275,14 @@ struct PostSaveVerificationSheet: View {
                         if details.hadLocation { checkRow(details.preserveGPS ? "GPS Location Preserved" : "GPS Location Stripped", true) }
                         if details.hadFavorite { checkRow(inspection.favoriteMatched ? "Favorite Preserved" : "Favorite Not Verified", inspection.favoriteMatched) }
                         if details.hadUserAlbums { checkRow(inspection.albumsMatched ? "Album Membership Preserved" : "Album Membership Partially Restored", inspection.albumsMatched) }
-                        if let colorOK = inspection.colorPreserved {
-                            let colorLabel: String = {
-                                if colorOK {
-                                    return inspection.hdrTransferFunction.map { "HDR Color Preserved (\($0))" } ?? "HDR Color Preserved"
-                                }
-                                if let src = details.sourceHDRTransfer {
-                                    return "HDR Transfer Changed (\(src) → \(inspection.hdrTransferFunction ?? "SDR"))"
-                                }
-                                return "Converted to SDR"
-                            }()
-                            checkRow(colorLabel, colorOK)
-                        } else if details.expectedHDR || details.sourceHDRTransfer != nil {
-                            checkRow("HDR Preservation Unverified", false)
+                        if let hdrInfo = SafetyGuards.hdrDisplayInfo(
+                            colorPreserved: inspection.colorPreserved,
+                            outputIsHDR: inspection.outputIsHDR,
+                            outputHDRTransfer: inspection.hdrTransferFunction,
+                            sourceHDRTransfer: details.sourceHDRTransfer,
+                            expectedHDR: details.expectedHDR
+                        ) {
+                            checkRow(hdrInfo.verificationRow, hdrInfo.isPreserved)
                         }
                         if details.hadCaption {
                             checkRow(details.captionVerifiedOnOS ? "Caption Verified (iOS 27+)" : "Caption Not Carried Over (iOS 17–26 has no public write API)", details.captionVerifiedOnOS)
@@ -293,7 +294,14 @@ struct PostSaveVerificationSheet: View {
 
                     Button {
                         isLoadingCompare = true
-                        Task { await viewModel.openComparisonForVerification(receipt: receipt, inspection: inspection); isLoadingCompare = false }
+                        Task {
+                            await viewModel.openComparisonForVerification(
+                                receipt: receipt,
+                                inspection: inspection,
+                                capturedGeneration: capturedGeneration
+                            )
+                            isLoadingCompare = false
+                        }
                     } label: {
                         if isLoadingCompare { ProgressView().frame(maxWidth: .infinity, minHeight: 44) }
                         else { Label("Compare Original vs. Compressed", systemImage: "rectangle.split.2x1").frame(maxWidth: .infinity, minHeight: 44) }

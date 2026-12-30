@@ -584,6 +584,7 @@ final class VerifierQueueLedgerTests: XCTestCase {
         let decoded = try JSONDecoder().decode(BatchQueueStateMachine.self, from: Data(legacyQueueJSON.utf8))
         let record = try XCTUnwrap(decoded.items["legacy-1"])
         XCTAssertNil(record.activeAttemptID)
+        XCTAssertNil(record.lastResolvedAttemptID)
         XCTAssertNil(record.job.source.modificationDate)
         XCTAssertNil(record.job.source.sourceRevisionFingerprint)
         XCTAssertFalse(record.job.source.isFavorite)
@@ -671,17 +672,39 @@ final class VerifierQueueLedgerTests: XCTestCase {
         XCTAssertEqual(reloaded.items["a-pin"]?.state, .interruptedDuringSave(placeholderAssetID: nil))
         XCTAssertEqual(reloaded.items["a-pin"]?.activeAttemptID, attemptID)
 
-        // Advancing to ready and accepting delete clears activeAttemptID.
+        // Advancing to ready and accepting delete copies activeAttemptID -> lastResolvedAttemptID and clears activeAttemptID.
         try reloaded.transition("a-pin", to: .verifyingSavedAsset(savedAssetID: "s-pin"), now: baseDate)
         _ = try reloaded.verifyAndAdvance(for: "a-pin", saved: sampleSaved(assetID: "s-pin"), now: baseDate)
         try reloaded.markDeleteAccepted(for: "a-pin", now: baseDate)
         XCTAssertNil(reloaded.items["a-pin"]?.activeAttemptID)
+        XCTAssertEqual(reloaded.items["a-pin"]?.lastResolvedAttemptID, attemptID)
 
-        // Also check markSaveFailed clears activeAttemptID.
+        // Setting a new activeAttemptID on a record must leave lastResolvedAttemptID untouched until resolution.
+        let keepBothAttempt = UUID()
+        XCTAssertEqual(reloaded.enqueue(job: sampleJob(assetID: "a-kb"), now: baseDate), .enqueued)
+        try reloaded.transition("a-kb", to: .encoding(progress: 1.0), now: baseDate)
+        try reloaded.setActiveAttemptID(keepBothAttempt, for: "a-kb", now: baseDate)
+        try reloaded.transition("a-kb", to: .savingToPhotos(placeholderAssetID: "s-kb"), now: baseDate)
+        try reloaded.transition("a-kb", to: .verifyingSavedAsset(savedAssetID: "s-kb"), now: baseDate)
+        _ = try reloaded.verifyAndAdvance(for: "a-kb", saved: sampleSaved(assetID: "s-kb"), now: baseDate)
+        try reloaded.markKeepBoth(for: "a-kb", now: baseDate)
+        XCTAssertNil(reloaded.items["a-kb"]?.activeAttemptID)
+        XCTAssertEqual(reloaded.items["a-kb"]?.lastResolvedAttemptID, keepBothAttempt)
+
+        // Also check markSaveFailed records lastResolvedAttemptID and persists across save/load.
+        let failAttempt = UUID()
         XCTAssertEqual(reloaded.enqueue(job: sampleJob(assetID: "a-fail"), now: baseDate), .enqueued)
-        try reloaded.setActiveAttemptID(UUID(), for: "a-fail", now: baseDate)
+        try reloaded.setActiveAttemptID(failAttempt, for: "a-fail", now: baseDate)
+        XCTAssertNil(reloaded.items["a-fail"]?.lastResolvedAttemptID)
         try reloaded.markSaveFailed(for: "a-fail", reason: "boom", now: baseDate)
         XCTAssertNil(reloaded.items["a-fail"]?.activeAttemptID)
+        XCTAssertEqual(reloaded.items["a-fail"]?.lastResolvedAttemptID, failAttempt)
+
+        try store.save(reloaded)
+        let persistedAgain = try store.load()
+        XCTAssertEqual(persistedAgain.items["a-pin"]?.lastResolvedAttemptID, attemptID)
+        XCTAssertEqual(persistedAgain.items["a-kb"]?.lastResolvedAttemptID, keepBothAttempt)
+        XCTAssertEqual(persistedAgain.items["a-fail"]?.lastResolvedAttemptID, failAttempt)
     }
 
     func testPostSaveVerifierRequiresPositiveEvidenceForFavoriteAndAlbumsAndLegacyOverrides() throws {

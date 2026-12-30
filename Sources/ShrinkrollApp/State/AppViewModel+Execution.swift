@@ -77,6 +77,10 @@ extension AppViewModel {
     func isCurrent(_ aid: UUID) -> Bool { activeAttemptID == aid && !Task.isCancelled }
 
     func routeExistingQueueRecordIfActive(assetID: String) -> Bool {
+        if unpairedJournalEntries.contains(where: { $0.originalAssetID == assetID }) {
+            lastErrorMessage = "An earlier compressed copy for this item has an unresolved recovery record. Check Photos and reconcile the saved copy before compressing it again."
+            return true
+        }
         guard let record = queue.items[assetID] else { return false }
         switch record.state {
         case .readyForDeletePrompt, .verificationFailed:
@@ -280,22 +284,6 @@ extension AppViewModel {
                         resumedQueueAssetID: resumedQueueAssetID
                     )); return
                 }
-                if let cap = preset.targetCapBytes, let bytes = working.knownByteSize {
-                    if trimRange == nil, BitrateCalculator.isAlreadyWithinCap(sourceBytes: bytes, targetCapBytes: cap) { lastErrorMessage = "This video is already within the \(preset.displayName) cap."; return }
-                    if case let .cannotFit(maxDur, target) = BitrateCalculator.calculate(durationSeconds: trimRange?.durationSeconds ?? working.durationSeconds, targetCapBytes: cap, hasAudio: working.audioTrackCount > 0, sourceBytes: bytes) {
-                        activeSheet = .trim(TrimPromptContext(
-                            id: working.id, title: videoDisplayTitle(working),
-                            sourceDuration: working.durationSeconds, maxDurationSeconds: maxDur,
-                            targetCapBytes: target, preset: preset,
-                            codec: codec, preserveGPS: preserveGPS,
-                            confirmedWarnings: confirmedWarnings,
-                            resolvedLocalURL: sourceURL,
-                            resolvedSourceFingerprint: working.sourceRevisionFingerprint,
-                            resolvedVideo: working,
-                            resumedQueueAssetID: resumedQueueAssetID
-                        )); return
-                    }
-                }
             } else {
                 guard SafetyGuards.resolvedSourceFingerprintMatches(
                     expectedFingerprint: video.sourceRevisionFingerprint,
@@ -304,6 +292,32 @@ extension AppViewModel {
                     lastErrorMessage = "Video changed in Photos while preparing compression. Please try again."
                     return
                 }
+            }
+            switch SafetyGuards.evaluateCapRequirement(
+                preset: preset,
+                knownByteSize: working.knownByteSize,
+                durationSeconds: working.durationSeconds,
+                hasAudio: working.audioTrackCount > 0,
+                trimRange: trimRange
+            ) {
+            case .proceed:
+                break
+            case .alreadyWithinCap:
+                lastErrorMessage = "This video is already within the \(preset.displayName) cap."
+                return
+            case let .requiresTrim(maxDur, target):
+                activeSheet = .trim(TrimPromptContext(
+                    id: working.id, title: videoDisplayTitle(working),
+                    sourceDuration: working.durationSeconds, maxDurationSeconds: maxDur,
+                    targetCapBytes: target, preset: preset,
+                    codec: codec, preserveGPS: preserveGPS,
+                    confirmedWarnings: confirmedWarnings,
+                    resolvedLocalURL: sourceURL,
+                    resolvedSourceFingerprint: working.sourceRevisionFingerprint,
+                    resolvedVideo: working,
+                    resumedQueueAssetID: resumedQueueAssetID
+                ))
+                return
             }
             guard let source = working.makeSourceDescriptor() else { lastErrorMessage = "Could not verify source video tracks and size."; return }
             guard let record = enqueueChecked(
@@ -453,12 +467,12 @@ extension AppViewModel {
                 }
                 guard isCurrent(attemptID) else { return }
                 guard let video else {
-                    failJob(record.id, "The queued video is no longer available in Photos.")
+                    failJob(record.id, "The queued video is no longer available in Photos.", attemptID: attemptID)
                     return
                 }
                 var d = video.descriptor; d.isOnCellular = isOnCellular
                 let elig = MediaEligibility.evaluate(d, codec: record.job.codec)
-                guard elig.canCompress else { failJob(record.id, elig.skipReasons.first?.explanation ?? "This video is no longer eligible for compression."); return }
+                guard elig.canCompress else { failJob(record.id, elig.skipReasons.first?.explanation ?? "This video is no longer eligible for compression.", attemptID: attemptID); return }
                 if elig.requiresConfirmationBeforeEncode {
                     try? queue.transition(record.id, to: .encoding(progress: 0))
                     try? queue.transition(record.id, to: .interruptedForRestart)
@@ -470,6 +484,35 @@ extension AppViewModel {
                         originalBytes: video.knownByteSize ?? record.job.source.originalBytes,
                         warnings: elig.warnings, trimRange: record.job.expectation.trimRange,
                         reviewedRevisionFingerprint: video.sourceRevisionFingerprint,
+                        resumedQueueAssetID: record.id
+                    ))
+                    return
+                }
+                let effectiveDuration = video.durationSeconds > 0 ? video.durationSeconds : (record.job.source.durationSeconds ?? 0)
+                let hasAudio = (video.hasVerifiedTrackCounts ? video.audioTrackCount : record.job.source.audioTrackCount) > 0
+                switch SafetyGuards.evaluateCapRequirement(
+                    preset: record.job.preset,
+                    knownByteSize: video.knownByteSize ?? record.job.source.originalBytes,
+                    durationSeconds: effectiveDuration,
+                    hasAudio: hasAudio,
+                    trimRange: record.job.expectation.trimRange
+                ) {
+                case .proceed:
+                    break
+                case .alreadyWithinCap:
+                    failJob(record.id, "This video is already within the \(record.job.preset.displayName) cap.", attemptID: attemptID)
+                    return
+                case let .requiresTrim(maxDur, target):
+                    try? queue.transition(record.id, to: .encoding(progress: 0))
+                    try? queue.transition(record.id, to: .interruptedForRestart)
+                    persistQueue()
+                    activeSheet = .trim(TrimPromptContext(
+                        id: video.id, title: videoDisplayTitle(video),
+                        sourceDuration: effectiveDuration, maxDurationSeconds: maxDur,
+                        targetCapBytes: target, preset: record.job.preset,
+                        codec: record.job.codec, preserveGPS: record.job.expectation.preserveGPS,
+                        resolvedSourceFingerprint: video.sourceRevisionFingerprint,
+                        resolvedVideo: video,
                         resumedQueueAssetID: record.id
                     ))
                     return
@@ -488,12 +531,12 @@ extension AppViewModel {
                 }
                 guard isCurrent(attemptID) else { return }
                 guard let photo else {
-                    failJob(record.id, "The queued photo is no longer available in Photos.")
+                    failJob(record.id, "The queued photo is no longer available in Photos.", attemptID: attemptID)
                     return
                 }
                 var d = photo.descriptor; d.isOnCellular = isOnCellular
                 let elig = MediaEligibility.evaluate(d, codec: record.job.codec)
-                guard elig.canCompress else { failJob(record.id, elig.skipReasons.first?.explanation ?? "This photo is no longer eligible for compression."); return }
+                guard elig.canCompress else { failJob(record.id, elig.skipReasons.first?.explanation ?? "This photo is no longer eligible for compression.", attemptID: attemptID); return }
                 if elig.requiresConfirmationBeforeEncode {
                     try? queue.transition(record.id, to: .encoding(progress: 0))
                     try? queue.transition(record.id, to: .interruptedForRestart)
@@ -522,9 +565,9 @@ extension AppViewModel {
             }
             hasMore = isCurrent(attemptID) && !stoppedOnFailure && queue.orderedItems.contains { $0.state == .queued }
         } catch ShrinkrollServiceError.inCloudRequiresDownload {
-            if isCurrent(attemptID) { failJob(record.id, "Item is now in iCloud. Tap Compress to confirm download.") }
+            if isCurrent(attemptID) { failJob(record.id, "Item is now in iCloud. Tap Compress to confirm download.", attemptID: attemptID) }
         } catch is CancellationError { return }
-        catch { if isCurrent(attemptID) { failJob(record.id, error.localizedDescription) } }
+        catch { if isCurrent(attemptID) { failJob(record.id, error.localizedDescription, attemptID: attemptID) } }
     }
 
     func executeVideoJob(attemptID: UUID, record: QueueItemRecord, sourceURL: URL, video: VideoAssetItem?) async throws {
@@ -546,12 +589,12 @@ extension AppViewModel {
             case let .progress(f): activeProgress = f; activeStatusMessage = "Encoding on device (\(Int((f * 100).rounded()))%)…"; try queue.transition(record.id, to: .encoding(progress: f))
             case .retrying: activeStatusMessage = "Refining bitrate to fit preset cap…"
             case .finished: break
-            case .alreadyWithinCap: failJob(record.id, "This video is already within the \(job.preset.displayName) cap."); return
-            case let .notSmallerThanOriginal(a, s): failJob(record.id, "Compressed file (\(DecimalByteFormatter.format(a))) was not smaller than original (\(DecimalByteFormatter.format(s)))."); return
-            case let .exceededCap(a, c): failJob(record.id, "Encoded copy (\(DecimalByteFormatter.format(a))) exceeded \(DecimalByteFormatter.format(c)). Try trimming."); return
-            case let .insufficientSpace(r, a): failJob(record.id, ShrinkrollServiceError.insufficientDiskSpace(requiredBytes: r, availableBytes: a).localizedDescription); return
+            case .alreadyWithinCap: failJob(record.id, "This video is already within the \(job.preset.displayName) cap.", attemptID: attemptID); return
+            case let .notSmallerThanOriginal(a, s): failJob(record.id, "Compressed file (\(DecimalByteFormatter.format(a))) was not smaller than original (\(DecimalByteFormatter.format(s))).", attemptID: attemptID); return
+            case let .exceededCap(a, c): failJob(record.id, "Encoded copy (\(DecimalByteFormatter.format(a))) exceeded \(DecimalByteFormatter.format(c)). Try trimming.", attemptID: attemptID); return
+            case let .insufficientSpace(r, a): failJob(record.id, ShrinkrollServiceError.insufficientDiskSpace(requiredBytes: r, availableBytes: a).localizedDescription, attemptID: attemptID); return
             case .cancelled: try? queue.transition(record.id, to: .interruptedForRestart); persistQueue(); return
-            case let .failed(reason): failJob(record.id, reason); return
+            case let .failed(reason): failJob(record.id, reason, attemptID: attemptID); return
             }
         }
         guard isCurrent(attemptID), let fileURL = tempURL, outputBytes > 0 else { return }
@@ -566,7 +609,7 @@ extension AppViewModel {
         let compressed = try await photoEngine.compressPhoto(imageData: imageData, targetMaxLongEdge: 2560, quality: 0.78, preserveGPS: job.expectation.preserveGPS)
         tempURL = compressed.fileURL; guard isCurrent(attemptID) else { return }
         guard compressed.outputBytes > 0, compressed.outputBytes < job.source.originalBytes else {
-            failJob(record.id, "Compressed file (\(DecimalByteFormatter.format(compressed.outputBytes))) was not smaller than original (\(DecimalByteFormatter.format(job.source.originalBytes))).")
+            failJob(record.id, "Compressed file (\(DecimalByteFormatter.format(compressed.outputBytes))) was not smaller than original (\(DecimalByteFormatter.format(job.source.originalBytes))).", attemptID: attemptID)
             return
         }
         let meta = expectedMetadata(for: job, videoOverride: nil, photoOverride: photo)
@@ -688,213 +731,11 @@ extension AppViewModel {
                 lastInspectionGenerationBySavedID[receipt.savedAssetID] = gen
                 if isCurrent(attemptID) {
                     activeProgress = 1.0; activeStatusMessage = nil
-                    if activeSheet == nil { activeSheet = .verification(receipt: receipt, inspection: inspection) }
+                    if activeSheet == nil { activeSheet = .verification(receipt: receipt, inspection: inspection, capturedGeneration: gen) }
                 }
             }
         case let .failed(reasons):
             if isCurrent(attemptID) { activeStatusMessage = nil; activeSheet = .defectiveCopy(savedAssetID: savedAssetID, originalAssetID: originalID, reasons: reasons) }
         }
     }
-
-    func startLibraryObserverIfNeeded() {
-        guard !isDemoMode, libraryObserverTask == nil else { return }
-        libraryObserverTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            for await _ in await self.photoLibrary.libraryChangeStream() {
-                if Task.isCancelled { break }
-                self.similarScanTask?.cancel()
-                await self.reloadMediaLibrary()
-            }
-        }
-    }
-
-    func purgeRevokedAssets() async {
-        let valid = validLibraryAssetIDs
-        let validPhotoIDs = Set(photos.map(\.id))
-        thumbnailOrder.removeAll { !valid.contains($0) }
-        for k in Array(thumbnailCache.keys) where !valid.contains(k) { thumbnailCache.removeValue(forKey: k) }
-
-        for savedID in Array(lastInspectionBySavedID.keys) where !valid.contains(savedID) {
-            if !(await photoLibrary.assetExists(id: savedID)) {
-                lastInspectionBySavedID.removeValue(forKey: savedID)
-                lastInspectionGenerationBySavedID.removeValue(forKey: savedID)
-            }
-        }
-
-        similarGroups = AppSystemHelpers.purgeRevokedGroups(similarGroups, validIDs: validPhotoIDs)
-
-        let reconciled = SafetyGuards.reconcileKeeperDependencies(
-            bulkDuplicateKeeperByID: bulkDuplicateKeeperByID,
-            validPhotoIDs: validPhotoIDs,
-            triageDecisions: triageModel.decisions
-        )
-        bulkDuplicateKeeperByID = reconciled.updatedMap
-        if !reconciled.invalidatedDuplicateIDs.isEmpty {
-            let invalidatedSet = Set(reconciled.invalidatedDuplicateIDs)
-            let filteredDecisions = triageModel.decisions.filter { !invalidatedSet.contains($0.key) }
-            triageModel = SwipeTriageModel(items: triageModel.items, decisions: filteredDecisions)
-            lastErrorMessage = "Removed \(reconciled.invalidatedDuplicateIDs.count) queued duplicate(s) because their keeper photo is no longer available in Photos."
-        }
-
-        func assetStillExists(_ id: String) async -> Bool {
-            if valid.contains(id) { return true }
-            return await photoLibrary.assetExists(id: id)
-        }
-
-        switch activeSheet {
-        case let .preEncodeConfirm(c):
-            if !(await assetStillExists(c.id)) { activeSheet = nil }
-        case let .trim(t):
-            if !(await assetStillExists(t.id)) { activeSheet = nil }
-        case let .verification(receipt, _):
-            let origExists = await assetStillExists(receipt.originalAssetID)
-            let savedExists = await assetStillExists(receipt.savedAssetID)
-            if !origExists || !savedExists {
-                activeSheet = nil; lastErrorMessage = "Photos library changed while verification was open. Original was kept untouched."
-            }
-        case let .preview(_, _, _, _, _, _, _, _, _, receipt?):
-            let origExists = await assetStillExists(receipt.originalAssetID)
-            let savedExists = await assetStillExists(receipt.savedAssetID)
-            if !origExists || !savedExists {
-                activeSheet = nil; lastErrorMessage = "Photos library changed while verification was open. Original was kept untouched."
-            }
-        case let .defectiveCopy(savedID, origID, _):
-            let origExists = await assetStillExists(origID)
-            let savedExists = await assetStillExists(savedID)
-            if !origExists || !savedExists { activeSheet = nil }
-        default: break
-        }
-    }
-
-    func pruneStaleDuplicateDependencies() {
-        for dupID in Array(bulkDuplicateKeeperByID.keys) where triageModel.decisions[dupID] != .queueForRecentlyDeleted {
-            bulkDuplicateKeeperByID.removeValue(forKey: dupID)
-        }
-    }
-
-    func touchThumbnailLRU(_ id: String) { if let idx = thumbnailOrder.firstIndex(of: id) { thumbnailOrder.remove(at: idx) }; thumbnailOrder.append(id) }
-    func storeThumbnailLRU(assetID: String, data: Data) {
-        if thumbnailCache[assetID] == nil, thumbnailCache.count >= Self.maxThumbnails, !thumbnailOrder.isEmpty {
-            thumbnailCache.removeValue(forKey: thumbnailOrder.removeFirst())
-        }
-        thumbnailCache[assetID] = data; touchThumbnailLRU(assetID)
-    }
-
-    func expectedMetadata(
-        for job: CompressionJobSpec,
-        videoOverride: VideoAssetItem? = nil,
-        photoOverride: PhotoAssetItem? = nil
-    ) -> (fav: Bool, albums: [String], hdr: Bool, hdrTransfer: String?) {
-        if job.source.sourceRevisionFingerprint != nil {
-            let hdr = job.source.kind == .video && job.source.isHDR && job.codec == .hevc
-            return (job.source.isFavorite, job.source.userAlbumIDs, hdr, hdr ? job.source.hdrTransferFunction : nil)
-        }
-        if job.source.kind == .video, let v = videoOverride ?? videos.first(where: { $0.id == job.originalAssetID }) {
-            let hdr = v.isHDR && job.codec == .hevc
-            return (v.isFavorite || job.source.isFavorite, v.userAlbumIDs.isEmpty ? job.source.userAlbumIDs : v.userAlbumIDs, hdr, hdr ? (v.hdrTransferFunction ?? job.source.hdrTransferFunction) : nil)
-        }
-        if job.source.kind == .photo, let p = photoOverride ?? photos.first(where: { $0.id == job.originalAssetID }) {
-            return (p.isFavorite || job.source.isFavorite, p.userAlbumIDs.isEmpty ? job.source.userAlbumIDs : p.userAlbumIDs, false, nil)
-        }
-        let hdr = job.source.kind == .video && job.source.isHDR && job.codec == .hevc
-        return (job.source.isFavorite, job.source.userAlbumIDs, hdr, hdr ? job.source.hdrTransferFunction : nil)
-    }
-
-    func effectiveVerificationSource(
-        for job: CompressionJobSpec,
-        meta: (fav: Bool, albums: [String], hdr: Bool, hdrTransfer: String?)
-    ) -> SourceMediaDescriptor {
-        let src = job.source
-        return SourceMediaDescriptor(
-            assetID: src.assetID,
-            kind: src.kind,
-            originalBytes: src.originalBytes,
-            durationSeconds: src.durationSeconds,
-            videoTrackCount: src.videoTrackCount,
-            audioTrackCount: src.audioTrackCount,
-            creationDate: src.creationDate,
-            location: src.location,
-            caption: src.caption,
-            modificationDate: src.modificationDate,
-            pixelWidth: src.pixelWidth,
-            pixelHeight: src.pixelHeight,
-            sourceRevisionFingerprint: src.sourceRevisionFingerprint,
-            isFavorite: meta.fav,
-            userAlbumIDs: meta.albums,
-            isHDR: src.isHDR,
-            hdrTransferFunction: meta.hdrTransfer ?? src.hdrTransferFunction
-        )
-    }
-
-    func fetchInspection(
-        for job: CompressionJobSpec,
-        savedID: String,
-        metaOverride: (fav: Bool, albums: [String], hdr: Bool, hdrTransfer: String?)? = nil
-    ) async -> SavedAssetInspection? {
-        let m = metaOverride ?? expectedMetadata(for: job)
-        return await photoLibrary.fetchSavedAssetInspection(
-            assetID: savedID, kind: job.source.kind,
-            expectedFavorite: m.fav, expectedAlbumIDs: m.albums,
-            expectedHDR: m.hdr, expectedHDRTransfer: m.hdrTransfer
-        )
-    }
-
-    func finishDecisionCleanup(for id: String, attemptID: UUID? = nil) {
-        do {
-            try SafetyGuards.persistQueueThenRetireJournal(
-                queue: queue,
-                queueStore: queueStore,
-                journal: placeholderJournal,
-                originalAssetID: id,
-                attemptID: attemptID
-            )
-            journalPlaceholders.removeValue(forKey: id)
-            nonDurableSavedIDs.removeAll()
-        } catch {
-            lastErrorMessage = "Failed to save queue state: \(error.localizedDescription)"
-        }
-        refreshRecoveryItems()
-    }
-    func failJob(_ id: String, _ message: String, attemptID: UUID? = nil) {
-        let attemptToRetire = attemptID ?? queue.items[id]?.activeAttemptID
-        let didTransition = (try? queue.markSaveFailed(for: id, reason: message)) != nil
-        guard didTransition else {
-            lastErrorMessage = message
-            return
-        }
-        do {
-            try SafetyGuards.persistQueueThenRetireJournal(
-                queue: queue,
-                queueStore: queueStore,
-                journal: placeholderJournal,
-                originalAssetID: id,
-                attemptID: attemptToRetire
-            )
-            journalPlaceholders.removeValue(forKey: id)
-            nonDurableSavedIDs.removeAll()
-        } catch {
-            lastErrorMessage = "Failed to save queue state: \(error.localizedDescription)"
-            refreshRecoveryItems()
-            return
-        }
-        refreshRecoveryItems()
-        lastErrorMessage = message
-    }
-    func refreshRecoveryItems() { recoveryItems = queue.orderedItems.filter { switch $0.state { case .interruptedBetweenSaveAndDelete, .interruptedDuringSave: true; default: false } } }
-    func persistQueue() {
-        do {
-            try queueStore.save(queue)
-            nonDurableSavedIDs.removeAll()
-        } catch {
-            lastErrorMessage = "Failed to save queue state: \(error.localizedDescription)"
-        }
-    }
-    func persistQueueOrThrow() throws { try queueStore.save(queue) }
-    func persistLedger() { do { try ledgerStore.save(ledger) } catch { lastErrorMessage = "Failed to save savings ledger: \(error.localizedDescription)" } }
-    func rebuildTriageModel(from items: [PhotoAssetItem]) {
-        let excluded = activeOrUnresolvedQueueIDs
-        let triageItems = items.filter { !excluded.contains($0.id) }.map { TriageItem(id: $0.id, monthKey: $0.monthKey, byteSize: $0.knownByteSize, isScreenshot: $0.isScreenshot) }
-        let validIDs = Set(triageItems.map(\.id)); triageModel = SwipeTriageModel(items: triageItems, decisions: triageModel.decisions.filter { validIDs.contains($0.key) })
-    }
-    func endBackgroundTaskIfNeeded() { guard backgroundTaskID != .invalid else { return }; UIApplication.shared.endBackgroundTask(backgroundTaskID); backgroundTaskID = .invalid }
 }

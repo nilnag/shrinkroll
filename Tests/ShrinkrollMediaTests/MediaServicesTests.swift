@@ -41,20 +41,22 @@ final class MediaServicesTests: XCTestCase {
         var loaded = try store.loadAll()
         XCTAssertEqual(loaded.count, 2)
 
-        // Overwrite by originalAssetID
+        // Distinct attemptID for same originalAssetID MUST preserve both entries (never overwrite by originalAssetID)
         try store.record(PendingSaveJournalEntry(attemptID: thirdAttempt, originalAssetID: "orig-1", placeholderAssetID: "ph-1-new"))
         loaded = try store.loadAll()
-        XCTAssertEqual(loaded.count, 2)
-        XCTAssertEqual(loaded.first(where: { $0.originalAssetID == "orig-1" })?.placeholderAssetID, "ph-1-new")
+        XCTAssertEqual(loaded.count, 3)
+        XCTAssertEqual(loaded.first(where: { $0.attemptID == firstAttempt })?.placeholderAssetID, "ph-1")
+        XCTAssertEqual(loaded.first(where: { $0.attemptID == thirdAttempt })?.placeholderAssetID, "ph-1-new")
 
         // Overwrite by attemptID
         try store.record(PendingSaveJournalEntry(attemptID: secondAttempt, originalAssetID: "orig-3", placeholderAssetID: "ph-3"))
         loaded = try store.loadAll()
-        XCTAssertEqual(loaded.count, 2)
+        XCTAssertEqual(loaded.count, 3)
         XCTAssertNil(loaded.first(where: { $0.originalAssetID == "orig-2" }))
-        XCTAssertEqual(loaded.first(where: { $0.originalAssetID == "orig-3" })?.placeholderAssetID, "ph-3")
+        XCTAssertEqual(loaded.first(where: { $0.attemptID == secondAttempt })?.placeholderAssetID, "ph-3")
 
-        try store.remove(originalAssetID: "orig-1")
+        try store.remove(attemptID: firstAttempt)
+        try store.remove(attemptID: thirdAttempt)
         loaded = try store.loadAll()
         XCTAssertEqual(loaded.map(\.originalAssetID), ["orig-3"])
 

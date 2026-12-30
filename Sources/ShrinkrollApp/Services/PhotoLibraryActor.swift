@@ -387,19 +387,19 @@ public actor PhotoLibraryActor {
                 albumsMatched: albumsMatched,
                 hdrTransferFunction: p.hdrTransferFunction
             )
-            let colorPreserved: Bool? = {
-                guard expectedHDR else { return nil }
-                guard let exp = expectedHDRTransfer,
-                      !exp.isEmpty,
-                      !exp.hasSuffix("Unknown")
-                else { return nil }
-                return p.hdrTransferFunction == exp
-            }()
+            let hdrEval = SafetyGuards.evaluateHDRColorPreservation(
+                expectedHDR: expectedHDR,
+                expectedHDRTransfer: expectedHDRTransfer,
+                hasReadableColorFormat: p.hasReadableColorFormat,
+                probeIsHDR: p.isHDR,
+                probeHDRTransfer: p.hdrTransferFunction
+            )
             return SavedAssetInspection(
                 descriptor: desc,
                 favoriteMatched: favoriteMatched,
                 albumsMatched: albumsMatched,
-                colorPreserved: colorPreserved,
+                colorPreserved: hdrEval.colorPreserved,
+                outputIsHDR: hdrEval.outputIsHDR,
                 modificationDate: modificationDate,
                 sourceRevisionFingerprint: fingerprint,
                 hdrTransferFunction: p.hdrTransferFunction,
@@ -510,11 +510,11 @@ public actor PhotoLibraryActor {
         mutating func takeContinuation() -> CheckedContinuation<Value, Error>? { defer { continuation = nil }; return continuation }
     }
     private struct VideoProbeResult: Sendable {
-        let hasLocalAsset: Bool, isInCloud: Bool, isPlayable: Bool, isHDR: Bool, hdrTransferFunction: String?, hasVerifiedTrackCounts: Bool
+        let hasLocalAsset: Bool, isInCloud: Bool, isPlayable: Bool, isHDR: Bool, hdrTransferFunction: String?, hasReadableColorFormat: Bool, hasVerifiedTrackCounts: Bool
         let durationSeconds: TimeInterval?, videoTrackCount: Int, audioTrackCount: Int, playableAudioTrackCount: Int, localFileBytes: Int64?
         static func empty(inCloud: Bool = false, localBytes: Int64? = nil) -> VideoProbeResult {
             VideoProbeResult(hasLocalAsset: false, isInCloud: inCloud, isPlayable: false, isHDR: false, hdrTransferFunction: nil,
-                             hasVerifiedTrackCounts: false, durationSeconds: nil, videoTrackCount: 0, audioTrackCount: 0, playableAudioTrackCount: 0, localFileBytes: localBytes)
+                             hasReadableColorFormat: false, hasVerifiedTrackCounts: false, durationSeconds: nil, videoTrackCount: 0, audioTrackCount: 0, playableAudioTrackCount: 0, localFileBytes: localBytes)
         }
     }
     private func unregisterChangeObserver(id: UUID) {
@@ -688,14 +688,17 @@ public actor PhotoLibraryActor {
         let urlAsset = AVURLAsset(url: url)
         guard let (isPlayable, duration, tracks) = try? await urlAsset.load(.isPlayable, .duration, .tracks) else { return .empty(localBytes: localBytes) }
         let rawDuration = CMTimeGetSeconds(duration), validDuration = (rawDuration.isFinite && rawDuration > 0) ? rawDuration : nil
-        var videoCount = 0, audioCount = 0, playableAudioCount = 0, isHDR = false
+        var videoCount = 0, audioCount = 0, playableAudioCount = 0, isHDR = false, hasReadableColorFormat = false
         var hdrTransferFunction: String?
         for track in tracks {
             if track.mediaType == .video {
                 videoCount += 1
                 if let chars = try? await track.load(.mediaCharacteristics), chars.contains(.containsHDRVideo) { isHDR = true }
-                if let descs = try? await track.load(.formatDescriptions), let transfer = detectHDRTransferFunction(descs) {
-                    isHDR = true; hdrTransferFunction = transfer
+                if let descs = try? await track.load(.formatDescriptions), !descs.isEmpty {
+                    hasReadableColorFormat = true
+                    if let transfer = detectHDRTransferFunction(descs) {
+                        isHDR = true; hdrTransferFunction = transfer
+                    }
                 }
             } else if track.mediaType == .audio {
                 audioCount += 1
@@ -706,7 +709,7 @@ public actor PhotoLibraryActor {
         }
         return VideoProbeResult(
             hasLocalAsset: true, isInCloud: false, isPlayable: isPlayable, isHDR: isHDR, hdrTransferFunction: hdrTransferFunction,
-            hasVerifiedTrackCounts: videoCount >= 1 && validDuration != nil, durationSeconds: validDuration,
+            hasReadableColorFormat: hasReadableColorFormat, hasVerifiedTrackCounts: videoCount >= 1 && validDuration != nil, durationSeconds: validDuration,
             videoTrackCount: videoCount, audioTrackCount: audioCount, playableAudioTrackCount: playableAudioCount, localFileBytes: localBytes
         )
     }

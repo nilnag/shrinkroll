@@ -473,5 +473,333 @@ final class M2FinalRegressionTests: XCTestCase {
                 validLibraryAssetIDs: [origID, savedID]
             )
         )
+
+        // C15 (R2): Delayed comparison carrying capturedGeneration=1 invoked AFTER library advances to gen=2
+        // WITH BOTH IDs STILL VISIBLE must be rejected and must NOT write gen=2 to the inspection cache!
+        func simulateDelayedComparison(capturedGen: UInt64, currentGen: UInt64, origExists: Bool, savedExists: Bool) -> Bool {
+            guard capturedGen == currentGen else { return false }
+            guard SafetyGuards.canPublishInspection(
+                capturedGeneration: capturedGen,
+                currentGeneration: currentGen,
+                originalExists: origExists,
+                savedExists: savedExists
+            ) else { return false }
+            lastInspectionBySavedID[savedID] = inspection
+            lastInspectionGenerationBySavedID[savedID] = capturedGen
+            return true
+        }
+
+        XCTAssertFalse(
+            simulateDelayedComparison(capturedGen: 1, currentGen: 2, origExists: true, savedExists: true)
+        )
+        XCTAssertFalse(
+            SafetyGuards.canPublishInspection(
+                capturedGeneration: 1,
+                currentGeneration: 2,
+                originalExists: true,
+                savedExists: true
+            )
+        )
+        XCTAssertNil(lastInspectionBySavedID[savedID], "Delayed gen-1 comparison must not populate cache after gen advanced to 2")
+        XCTAssertNil(lastInspectionGenerationBySavedID[savedID], "Delayed gen-1 comparison must never stamp gen-2 onto stale inspection")
+    }
+
+    // MARK: - C07 (R2): Same-Original Retry B Never Erases Unresolved Attempt A
+
+    func testC07SameOriginalRetryBFailureAndRecordingAndNilAttemptNeverRetireUnresolvedAttemptA() throws {
+        let dir = tempDir.appendingPathComponent("c07-same-orig-two-attempts", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let queueURL = dir.appendingPathComponent("shrinkroll-queue.json")
+        let journalURL = dir.appendingPathComponent("shrinkroll-placeholders.json")
+        let queueStore = QueuePersistenceStore(fileURL: queueURL)
+        let journal = PlaceholderJournalStore(fileURL: journalURL)
+        let now = Date(timeIntervalSince1970: 1_767_000_000)
+
+        let attemptA = UUID()
+        let attemptB = UUID()
+        let entryA = PendingSaveJournalEntry(attemptID: attemptA, originalAssetID: "orig-same", placeholderAssetID: "ph-A")
+        let entryB = PendingSaveJournalEntry(attemptID: attemptB, originalAssetID: "orig-same", placeholderAssetID: "ph-B")
+
+        // Corrupt queue + healthy journal with attempt A.
+        try Data("{corrupt".utf8).write(to: queueURL, options: .atomic)
+        try journal.record(entryA)
+
+        // Launch 1 & Launch 2 preserve attempt A on disk and in unpairedJournalEntries.
+        let launch1 = SafetyGuards.loadQueueWithJournalRecovery(queueStore: queueStore, journal: journal, supportDir: dir, now: now)
+        XCTAssertTrue(launch1.queueLoadFailed)
+        XCTAssertEqual(launch1.unpairedJournalEntries, [entryA])
+        let launch2 = SafetyGuards.loadQueueWithJournalRecovery(queueStore: queueStore, journal: journal, supportDir: dir, now: now)
+        XCTAssertEqual(launch2.unpairedJournalEntries, [entryA])
+        XCTAssertEqual(try journal.loadAll(), [entryA])
+
+        // 1. Recording attempt B for the SAME originalAssetID MUST preserve attempt A on disk!
+        try journal.record(entryB)
+        XCTAssertEqual(try journal.loadAll(), [entryA, entryB])
+        try journal.remove(attemptID: attemptB)
+        XCTAssertEqual(try journal.loadAll(), [entryA])
+
+        // 2. Queue retry B on the same original, fail retry B before import with its own UUID -> persist queue ->
+        //    Launch 3 MUST STILL preserve attempt A on disk and in unpairedJournalEntries!
+        var queue = launch2.queue
+        let jobSame = CompressionJobSpec(
+            preset: .balanced1080p,
+            codec: .hevc,
+            source: SourceMediaDescriptor(
+                assetID: "orig-same", kind: .photo, originalBytes: 6_000_000,
+                durationSeconds: nil, videoTrackCount: 0, audioTrackCount: 0,
+                creationDate: now, location: nil, caption: nil, sourceRevisionFingerprint: "v1|fp-same"
+            ),
+            expectation: EncodeExpectation()
+        )
+        XCTAssertEqual(queue.enqueue(job: jobSame, now: now), .enqueued)
+        try queue.setActiveAttemptID(attemptB, for: "orig-same", now: now)
+        try queue.markSaveFailed(for: "orig-same", reason: "Retry B failed before import", now: now)
+        XCTAssertEqual(queue.items["orig-same"]?.lastResolvedAttemptID, attemptB)
+
+        // Calling persistQueueThenRetireJournal with attemptID: nil MUST skip retirement and preserve attempt A!
+        try SafetyGuards.persistQueueThenRetireJournal(
+            queue: queue,
+            queueStore: queueStore,
+            journal: journal,
+            originalAssetID: "orig-same",
+            attemptID: nil
+        )
+        XCTAssertEqual(try journal.loadAll(), [entryA], "nil attemptID must never retire attempt A by originalAssetID")
+
+        // Calling persistQueueThenRetireJournal with attemptB also preserves attempt A.
+        try SafetyGuards.persistQueueThenRetireJournal(
+            queue: queue,
+            queueStore: queueStore,
+            journal: journal,
+            originalAssetID: "orig-same",
+            attemptID: attemptB
+        )
+        XCTAssertEqual(try journal.loadAll(), [entryA])
+
+        // Launch 3: queue has terminal retry B (lastResolvedAttemptID == attemptB != attemptA) -> attempt A MUST survive!
+        let launch3 = SafetyGuards.loadQueueWithJournalRecovery(queueStore: queueStore, journal: journal, supportDir: dir, now: now)
+        XCTAssertEqual(launch3.unpairedJournalEntries, [entryA], "Launch 3 must keep attempt A unpaired when only retry B resolved")
+        XCTAssertEqual(try journal.loadAll(), [entryA], "Launch 3 must keep attempt A on disk")
+
+        // 3. ONLY resolving attempt A itself (lastResolvedAttemptID == attemptA) retires attempt A on relaunch.
+        var queueResolveA = launch3.queue
+        XCTAssertEqual(queueResolveA.enqueue(job: jobSame, now: now), .reEnqueued)
+        try queueResolveA.setActiveAttemptID(attemptA, for: "orig-same", now: now)
+        try queueResolveA.markSaveFailed(for: "orig-same", reason: "Attempt A explicitly resolved", now: now)
+        XCTAssertEqual(queueResolveA.items["orig-same"]?.lastResolvedAttemptID, attemptA)
+        try queueStore.save(queueResolveA)
+
+        let launch4 = SafetyGuards.loadQueueWithJournalRecovery(queueStore: queueStore, journal: journal, supportDir: dir, now: now)
+        XCTAssertEqual(launch4.unpairedJournalEntries, [])
+        XCTAssertEqual(try journal.loadAll(), [], "Only matching lastResolvedAttemptID == attemptA may retire attempt A")
+    }
+
+    // MARK: - C11 (R2): Unclassified/Unreadable HDR Output Never Displays As Confirmed SDR
+
+    func testC11UnclassifiedHDROutputShowsUnverifiedAndConfirmedSDRShowsSDR() {
+        // 1. Known HDR source ("HLG") with unclassified HDR output (isHDR=true, transfer=nil) -> unverified!
+        let unclassifiedEval = SafetyGuards.evaluateHDRColorPreservation(
+            expectedHDR: true,
+            expectedHDRTransfer: "HLG",
+            hasReadableColorFormat: true,
+            probeIsHDR: true,
+            probeHDRTransfer: nil
+        )
+        XCTAssertNil(unclassifiedEval.colorPreserved)
+        XCTAssertNil(unclassifiedEval.outputIsHDR)
+
+        // Even if caller directly passes outputIsHDR=true, outputHDRTransfer=nil -> BOTH views show "HDR Transfer Unverified".
+        let unclassifiedInfo = SafetyGuards.hdrDisplayInfo(
+            colorPreserved: nil,
+            outputIsHDR: true,
+            outputHDRTransfer: nil,
+            sourceHDRTransfer: "HLG",
+            expectedHDR: true
+        )
+        XCTAssertEqual(unclassifiedInfo?.previewBadge, "HDR Transfer Unverified")
+        XCTAssertEqual(unclassifiedInfo?.verificationRow, "HDR Transfer Unverified")
+        XCTAssertEqual(
+            SafetyGuards.hdrBadgeLabel(
+                colorPreserved: nil,
+                outputIsHDR: true,
+                outputHDRTransfer: nil,
+                sourceHDRTransfer: "HLG",
+                expectedHDR: true
+            ),
+            "HDR Transfer Unverified"
+        )
+
+        // Unreadable color format (hasReadableColorFormat=false) -> unverified, NEVER SDR!
+        let unreadableEval = SafetyGuards.evaluateHDRColorPreservation(
+            expectedHDR: true,
+            expectedHDRTransfer: "HLG",
+            hasReadableColorFormat: false,
+            probeIsHDR: false,
+            probeHDRTransfer: nil
+        )
+        XCTAssertNil(unreadableEval.colorPreserved)
+        XCTAssertNil(unreadableEval.outputIsHDR)
+        let unreadableInfo = SafetyGuards.hdrDisplayInfo(
+            colorPreserved: unreadableEval.colorPreserved,
+            outputIsHDR: unreadableEval.outputIsHDR,
+            outputHDRTransfer: nil,
+            sourceHDRTransfer: "HLG",
+            expectedHDR: true
+        )
+        XCTAssertEqual(unreadableInfo?.previewBadge, "HDR Transfer Unverified")
+        XCTAssertEqual(unreadableInfo?.verificationRow, "HDR Transfer Unverified")
+
+        // 2. Confirmed SDR output (hasReadableColorFormat=true, probeIsHDR=false) -> SDR Output & HLG -> SDR!
+        let confirmedSDREval = SafetyGuards.evaluateHDRColorPreservation(
+            expectedHDR: true,
+            expectedHDRTransfer: "HLG",
+            hasReadableColorFormat: true,
+            probeIsHDR: false,
+            probeHDRTransfer: nil
+        )
+        XCTAssertEqual(confirmedSDREval.colorPreserved, false)
+        XCTAssertEqual(confirmedSDREval.outputIsHDR, false)
+        let confirmedSDRInfo = SafetyGuards.hdrDisplayInfo(
+            colorPreserved: confirmedSDREval.colorPreserved,
+            outputIsHDR: confirmedSDREval.outputIsHDR,
+            outputHDRTransfer: nil,
+            sourceHDRTransfer: "HLG",
+            expectedHDR: true
+        )
+        XCTAssertEqual(confirmedSDRInfo?.previewBadge, "SDR Output")
+        XCTAssertEqual(confirmedSDRInfo?.verificationRow, "HDR Transfer Changed (HLG → SDR)")
+
+        // 3. Recognized transfer change (HLG -> PQ) and preserved HDR (HLG -> HLG).
+        let changedEval = SafetyGuards.evaluateHDRColorPreservation(
+            expectedHDR: true,
+            expectedHDRTransfer: "HLG",
+            hasReadableColorFormat: true,
+            probeIsHDR: true,
+            probeHDRTransfer: "PQ"
+        )
+        XCTAssertEqual(changedEval.colorPreserved, false)
+        XCTAssertEqual(changedEval.outputIsHDR, true)
+        let changedInfo = SafetyGuards.hdrDisplayInfo(
+            colorPreserved: changedEval.colorPreserved,
+            outputIsHDR: changedEval.outputIsHDR,
+            outputHDRTransfer: "PQ",
+            sourceHDRTransfer: "HLG",
+            expectedHDR: true
+        )
+        XCTAssertEqual(changedInfo?.previewBadge, "HDR Transfer Changed (PQ)")
+        XCTAssertEqual(changedInfo?.verificationRow, "HDR Transfer Changed (HLG → PQ)")
+
+        let preservedEval = SafetyGuards.evaluateHDRColorPreservation(
+            expectedHDR: true,
+            expectedHDRTransfer: "HLG",
+            hasReadableColorFormat: true,
+            probeIsHDR: true,
+            probeHDRTransfer: "HLG"
+        )
+        XCTAssertEqual(preservedEval.colorPreserved, true)
+        XCTAssertEqual(preservedEval.outputIsHDR, true)
+        let preservedInfo = SafetyGuards.hdrDisplayInfo(
+            colorPreserved: preservedEval.colorPreserved,
+            outputIsHDR: preservedEval.outputIsHDR,
+            outputHDRTransfer: "HLG",
+            sourceHDRTransfer: "HLG",
+            expectedHDR: true
+        )
+        XCTAssertEqual(preservedInfo?.previewBadge, "HDR Preserved")
+        XCTAssertEqual(preservedInfo?.verificationRow, "HDR Color Preserved (HLG)")
+    }
+
+    // MARK: - R3-1 (R2): Cap/Trim Check After All Warnings AND On Local Resume
+
+    func testR31CapCheckTriggersTrimAfterTwoAudioTrackWarningAndOnLocalResume() throws {
+        // Case 1: 400s Chat 10 MB video with 2 audio tracks AFTER multi-track warning confirmation.
+        // Clip is now local and has verified tracks, trimRange is nil -> MUST require trim (343s max) before encoding!
+        let postWarningCap = SafetyGuards.evaluateCapRequirement(
+            preset: .chat10MB,
+            knownByteSize: 80_000_000,
+            durationSeconds: 400,
+            hasAudio: true,
+            trimRange: nil
+        )
+        guard case let .requiresTrim(maxDur1, capBytes1) = postWarningCap else {
+            return XCTFail("Expected .requiresTrim after 2-audio-track warning continuation, got \(postWarningCap)")
+        }
+        XCTAssertEqual(maxDur1, 343, accuracy: 1.0)
+        XCTAssertEqual(capBytes1, 10_000_000)
+
+        // Once user trims to 0..300s, cap requirement proceeds cleanly.
+        let trimRange = try XCTUnwrap(TrimRange(startSeconds: 0, endSeconds: 300, sourceDuration: 400))
+        XCTAssertEqual(
+            SafetyGuards.evaluateCapRequirement(
+                preset: .chat10MB,
+                knownByteSize: 80_000_000,
+                durationSeconds: 400,
+                hasAudio: true,
+                trimRange: trimRange
+            ),
+            .proceed
+        )
+
+        // Case 2: Local resume after cancelled one-track trim -> queued record has trimRange == nil and 400s duration.
+        // Before executeVideoJob, evaluateCapRequirement MUST return .requiresTrim so record pauses back to .interruptedForRestart.
+        let now = Date(timeIntervalSince1970: 1_767_000_000)
+        var queue = BatchQueueStateMachine()
+        let source = SourceMediaDescriptor(
+            assetID: "local-resume-400s",
+            kind: .video,
+            originalBytes: 80_000_000,
+            durationSeconds: 400,
+            videoTrackCount: 1,
+            audioTrackCount: 1,
+            creationDate: now,
+            location: nil,
+            caption: nil,
+            sourceRevisionFingerprint: "v1|local-400s"
+        )
+        let queuedJob = CompressionJobSpec(
+            preset: .chat10MB,
+            codec: .hevc,
+            source: source,
+            expectation: EncodeExpectation(trimRange: nil, targetCapBytes: CompressionPreset.chat10MB.targetCapBytes, preserveGPS: false)
+        )
+        XCTAssertEqual(queue.enqueue(job: queuedJob, now: now), .enqueued)
+        try queue.transition("local-resume-400s", to: .encoding(progress: 0), now: now)
+        try queue.transition("local-resume-400s", to: .interruptedForRestart, now: now)
+
+        // User taps Resume -> restarts to .queued; runQueuedRecord evaluates cap before executing encoder.
+        try queue.restartInterrupted(for: "local-resume-400s", now: now)
+        let record = try XCTUnwrap(queue.items["local-resume-400s"])
+        let resumeCap = SafetyGuards.evaluateCapRequirement(
+            preset: record.job.preset,
+            knownByteSize: record.job.source.originalBytes,
+            durationSeconds: record.job.source.durationSeconds ?? 0,
+            hasAudio: record.job.source.audioTrackCount > 0,
+            trimRange: record.job.expectation.trimRange
+        )
+        guard case let .requiresTrim(maxDur2, capBytes2) = resumeCap else {
+            return XCTFail("Expected .requiresTrim on local resume after cancelled trim, got \(resumeCap)")
+        }
+        XCTAssertEqual(maxDur2, 343, accuracy: 1.0)
+        XCTAssertEqual(capBytes2, 10_000_000)
+
+        // Pausing back to .interruptedForRestart preserves queued job settings (preserveGPS=false, codec=.hevc, preset=.chat10MB).
+        try queue.transition(record.id, to: .encoding(progress: 0), now: now)
+        try queue.transition(record.id, to: .interruptedForRestart, now: now)
+        XCTAssertEqual(queue.items[record.id]?.state, .interruptedForRestart)
+        XCTAssertEqual(queue.items[record.id]?.job.expectation.preserveGPS, false)
+        XCTAssertEqual(queue.items[record.id]?.job.codec, .hevc)
+        XCTAssertEqual(queue.items[record.id]?.job.preset, .chat10MB)
+
+        // Already-within-cap clip returns .alreadyWithinCap.
+        XCTAssertEqual(
+            SafetyGuards.evaluateCapRequirement(
+                preset: .chat10MB,
+                knownByteSize: 8_000_000,
+                durationSeconds: 400,
+                hasAudio: true,
+                trimRange: nil
+            ),
+            .alreadyWithinCap
+        )
     }
 }

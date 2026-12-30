@@ -41,9 +41,7 @@ public final class PlaceholderJournalStore: Sendable {
 
         try lock.withLock {
             var entries = try self.readEntriesUnlocked()
-            entries.removeAll {
-                $0.originalAssetID == entry.originalAssetID || $0.attemptID == entry.attemptID
-            }
+            entries.removeAll { $0.attemptID == entry.attemptID }
             entries.append(entry)
             try self.writeEntriesUnlocked(entries)
         }

@@ -137,6 +137,24 @@ public enum PostConfirmationCheckResult: Sendable, Equatable {
     case requiresReconfirmation(warnings: [MediaWarning], revisionChanged: Bool)
 }
 
+public enum CapRequirementResult: Sendable, Equatable {
+    case proceed
+    case alreadyWithinCap
+    case requiresTrim(maxDurationSeconds: TimeInterval, targetCapBytes: Int64)
+}
+
+public struct HDRDisplayInfo: Sendable, Equatable {
+    public let previewBadge: String
+    public let verificationRow: String
+    public let isPreserved: Bool
+
+    public init(previewBadge: String, verificationRow: String, isPreserved: Bool) {
+        self.previewBadge = previewBadge
+        self.verificationRow = verificationRow
+        self.isPreserved = isPreserved
+    }
+}
+
 public struct QueueRecoveryLoadResult: Sendable, Equatable {
     public let queue: BatchQueueStateMachine
     public let placeholders: [String: String]
@@ -340,6 +358,106 @@ public enum SafetyGuards: Sendable {
         return .proceed
     }
 
+    /// Evaluates whether a target-cap preset can proceed, is already within cap, or requires trimming.
+    public static func evaluateCapRequirement(
+        preset: CompressionPreset,
+        knownByteSize: Int64?,
+        durationSeconds: TimeInterval,
+        hasAudio: Bool,
+        trimRange: TrimRange?
+    ) -> CapRequirementResult {
+        guard let cap = preset.targetCapBytes else {
+            return .proceed
+        }
+        if trimRange == nil,
+           let bytes = knownByteSize,
+           BitrateCalculator.isAlreadyWithinCap(sourceBytes: bytes, targetCapBytes: cap)
+        {
+            return .alreadyWithinCap
+        }
+        let effectiveDuration = trimRange?.durationSeconds ?? durationSeconds
+        let sourceBytesForCalc = trimRange == nil ? knownByteSize : nil
+        if case let .cannotFit(maxDur, target) = BitrateCalculator.calculate(
+            durationSeconds: effectiveDuration,
+            targetCapBytes: cap,
+            hasAudio: hasAudio,
+            sourceBytes: sourceBytesForCalc
+        ) {
+            return .requiresTrim(maxDurationSeconds: maxDur, targetCapBytes: target)
+        }
+        return .proceed
+    }
+
+    // MARK: - C11: HDR Preservation Classification & Display Labels
+
+    /// Classifies output HDR status and color preservation without ever equating unknown/unreadable transfer with SDR.
+    public static func evaluateHDRColorPreservation(
+        expectedHDR: Bool,
+        expectedHDRTransfer: String?,
+        hasReadableColorFormat: Bool,
+        probeIsHDR: Bool,
+        probeHDRTransfer: String?
+    ) -> (colorPreserved: Bool?, outputIsHDR: Bool?) {
+        let recognizedOutput = probeHDRTransfer.flatMap { (!$0.isEmpty && !$0.hasSuffix("Unknown")) ? $0 : nil }
+        let outputIsHDR: Bool? = hasReadableColorFormat ? (probeIsHDR ? (recognizedOutput != nil ? true : nil) : false) : nil
+        guard expectedHDR, hasReadableColorFormat else { return (nil, outputIsHDR) }
+        if probeIsHDR {
+            guard let actual = recognizedOutput,
+                  let expected = expectedHDRTransfer, !expected.isEmpty, !expected.hasSuffix("Unknown")
+            else { return (nil, outputIsHDR) }
+            return (actual == expected, outputIsHDR)
+        }
+        return (false, false)
+    }
+
+    /// Computes consistent HDR status labels for both Before/After Preview and Post-Save Verification views.
+    /// Never claims SDR unless `outputIsHDR == false` (positively confirmed SDR).
+    public static func hdrDisplayInfo(
+        colorPreserved: Bool?,
+        outputIsHDR: Bool?,
+        outputHDRTransfer: String?,
+        sourceHDRTransfer: String?,
+        expectedHDR: Bool = false
+    ) -> HDRDisplayInfo? {
+        let normalizedSource = sourceHDRTransfer.flatMap { $0.isEmpty ? nil : $0 }
+        guard (colorPreserved != nil) || expectedHDR || (normalizedSource != nil) else { return nil }
+        let recognizedOutput = outputHDRTransfer.flatMap { (!$0.isEmpty && !$0.hasSuffix("Unknown")) ? $0 : nil }
+        let unverified = HDRDisplayInfo(previewBadge: "HDR Transfer Unverified", verificationRow: "HDR Transfer Unverified", isPreserved: false)
+
+        if colorPreserved == true {
+            let row = recognizedOutput.map { "HDR Color Preserved (\($0))" } ?? "HDR Color Preserved"
+            return HDRDisplayInfo(previewBadge: "HDR Preserved", verificationRow: row, isPreserved: true)
+        }
+        if colorPreserved == nil || outputIsHDR == nil || (outputIsHDR == true && recognizedOutput == nil) {
+            return unverified
+        }
+        if let transfer = recognizedOutput {
+            let row = normalizedSource.map { "HDR Transfer Changed (\($0) → \(transfer))" } ?? "HDR Transfer Changed (\(transfer))"
+            return HDRDisplayInfo(previewBadge: "HDR Transfer Changed (\(transfer))", verificationRow: row, isPreserved: false)
+        }
+        if outputIsHDR == false {
+            let row = normalizedSource.map { "HDR Transfer Changed (\($0) → SDR)" } ?? "Converted to SDR"
+            return HDRDisplayInfo(previewBadge: "SDR Output", verificationRow: row, isPreserved: false)
+        }
+        return unverified
+    }
+
+    public static func hdrBadgeLabel(
+        colorPreserved: Bool?,
+        outputIsHDR: Bool?,
+        outputHDRTransfer: String?,
+        sourceHDRTransfer: String?,
+        expectedHDR: Bool = false
+    ) -> String? {
+        hdrDisplayInfo(
+            colorPreserved: colorPreserved,
+            outputIsHDR: outputIsHDR,
+            outputHDRTransfer: outputHDRTransfer,
+            sourceHDRTransfer: sourceHDRTransfer,
+            expectedHDR: expectedHDR
+        )?.previewBadge
+    }
+
     /// Replaces a paused `.interruptedForRestart` record ONLY once the validated replacement job is ready to enqueue.
     public static func enqueueReplacingPausedIfNeeded(
         queue: inout BatchQueueStateMachine,
@@ -486,7 +604,9 @@ public enum SafetyGuards: Sendable {
 
             switch record.state {
             case .completed, .deleteDeclined, .saveFailed:
-                if record.activeAttemptID != entry.attemptID {
+                if let resolvedAttemptID = record.lastResolvedAttemptID,
+                   resolvedAttemptID == entry.attemptID
+                {
                     retirableAttemptIDs.append(entry.attemptID)
                 } else {
                     unpairedEntries.append(entry)
@@ -546,6 +666,7 @@ public enum SafetyGuards: Sendable {
     }
 
     /// Persists the updated queue FIRST, and retires the journal entry ONLY AFTER durable queue save succeeds.
+    /// Skips journal retirement completely when `attemptID` is `nil` so unrelated attempts are never erased.
     public static func persistQueueThenRetireJournal(
         queue: BatchQueueStateMachine,
         queueStore: QueuePersistenceStore,
@@ -554,11 +675,8 @@ public enum SafetyGuards: Sendable {
         attemptID: UUID?
     ) throws {
         try queueStore.save(queue)
-        if let attemptID {
-            try? journal.remove(attemptID: attemptID)
-        } else {
-            try? journal.remove(originalAssetID: originalAssetID)
-        }
+        guard let attemptID else { return }
+        try? journal.remove(attemptID: attemptID)
     }
 
     /// Loads persisted queue and placeholder journal without ever discarding recovery entries on unreadable queue or failed backup.

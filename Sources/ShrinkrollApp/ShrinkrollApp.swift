@@ -114,10 +114,11 @@ enum ActiveSheet: Identifiable, Sendable {
     case trim(TrimPromptContext)
     case preview(
         originalURL: URL?, savedURL: URL?, originalBytes: Int64, outputBytes: Int64,
-        kind: MediaKind, label: String, wasHDRPreserved: Bool?, outputHDRTransfer: String?,
+        kind: MediaKind, label: String, wasHDRPreserved: Bool?, outputIsHDR: Bool?,
+        outputHDRTransfer: String?, expectedHDR: Bool, sourceHDRTransfer: String?,
         isDemoSample: Bool, receipt: VerifiedSaveReceipt?
     )
-    case verification(receipt: VerifiedSaveReceipt, inspection: SavedAssetInspection)
+    case verification(receipt: VerifiedSaveReceipt, inspection: SavedAssetInspection, capturedGeneration: UInt64)
     case defectiveCopy(savedAssetID: String, originalAssetID: String, reasons: [VerificationFailureReason])
     case recovery(items: [QueueItemRecord])
 
@@ -125,8 +126,8 @@ enum ActiveSheet: Identifiable, Sendable {
         switch self {
         case let .preEncodeConfirm(ctx): "confirm:\(ctx.id):\(ctx.confirmationID.uuidString)"
         case let .trim(ctx): "trim:\(ctx.id)"
-        case let .preview(_, _, _, _, _, label, _, _, _, receipt): "preview:\(receipt?.savedAssetID ?? label)"
-        case let .verification(receipt, _): "verify:\(receipt.savedAssetID)"
+        case let .preview(_, _, _, _, _, label, _, _, _, _, _, _, receipt): "preview:\(receipt?.savedAssetID ?? label)"
+        case let .verification(receipt, _, _): "verify:\(receipt.savedAssetID)"
         case let .defectiveCopy(savedID, originalID, _): "defective:\(originalID):\(savedID)"
         case .recovery: "recovery"
         }
@@ -545,7 +546,7 @@ enum DemoFixtures {
         switch screen {
         case "hero":
             tab = 0
-            sheet = .preview(originalURL: nil, savedURL: nil, originalBytes: 842_000_000, outputBytes: 118_400_000, kind: .video, label: "Coastal Trail 4K HDR", wasHDRPreserved: true, outputHDRTransfer: "HLG", isDemoSample: true, receipt: nil)
+            sheet = .preview(originalURL: nil, savedURL: nil, originalBytes: 842_000_000, outputBytes: 118_400_000, kind: .video, label: "Coastal Trail 4K HDR", wasHDRPreserved: true, outputIsHDR: true, outputHDRTransfer: "HLG", expectedHDR: true, sourceHDRTransfer: "HLG", isDemoSample: true, receipt: nil)
         case "trust": tab = 2; sheet = nil
         case "triage": tab = 1; sheet = nil
         case "verified": tab = 0; sheet = makeVerifiedSheet(captionOSAvailable: captionOSAvailable)
@@ -560,7 +561,7 @@ enum DemoFixtures {
         let src = SourceMediaDescriptor(assetID: "demo-v1", kind: .video, originalBytes: 842_000_000, durationSeconds: 142, videoTrackCount: 1, audioTrackCount: 1, creationDate: date, location: coord, caption: nil, pixelWidth: 3840, pixelHeight: 2160, sourceRevisionFingerprint: "demo-fp-v1", isFavorite: true, userAlbumIDs: [], isHDR: true, hdrTransferFunction: "HLG")
         let saved = SavedAssetDescriptor(assetID: "demo-v1-out", existsLocally: true, isPlayableOrDecodable: true, outputBytes: 118_400_000, durationSeconds: 142, videoTrackCount: 1, playableAudioTrackCount: 1, creationDate: date, location: coord, caption: nil, favoriteMatched: true, albumsMatched: true, hdrTransferFunction: "HLG")
         guard case let .passed(receipt) = PostSaveVerifier.verify(source: src, saved: saved, expectation: EncodeExpectation(preserveGPS: true, verifyCaption: captionOSAvailable)) else { return nil }
-        return .verification(receipt: receipt, inspection: SavedAssetInspection(descriptor: saved, favoriteMatched: true, albumsMatched: true, colorPreserved: true, sourceRevisionFingerprint: "demo-saved-fp-v1", hdrTransferFunction: "HLG", pixelWidth: 1920, pixelHeight: 1080))
+        return .verification(receipt: receipt, inspection: SavedAssetInspection(descriptor: saved, favoriteMatched: true, albumsMatched: true, colorPreserved: true, outputIsHDR: true, sourceRevisionFingerprint: "demo-saved-fp-v1", hdrTransferFunction: "HLG", pixelWidth: 1920, pixelHeight: 1080), capturedGeneration: 0)
     }
 }
 #endif

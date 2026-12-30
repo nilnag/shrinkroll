@@ -350,6 +350,7 @@ final class ImageIntegrityAndBoundaryTests: XCTestCase {
         let liveAttempt = UUID()
         let staleAttempt = UUID()
         let failedAttempt = UUID()
+        let unrelatedFailedAttempt = UUID()
         let ghostAttempt = UUID()
 
         queue.enqueue(job: makeJob(id: "live-1"), now: now)
@@ -358,12 +359,14 @@ final class ImageIntegrityAndBoundaryTests: XCTestCase {
         try queue.transition("live-1", to: .savingToPhotos(placeholderAssetID: nil), now: now)
 
         queue.enqueue(job: makeJob(id: "failed-1"), now: now)
+        try queue.setActiveAttemptID(failedAttempt, for: "failed-1", now: now)
         try queue.markSaveFailed(for: "failed-1", reason: "rejected", now: now)
 
         let entries = [
             PendingSaveJournalEntry(attemptID: liveAttempt, originalAssetID: "live-1", placeholderAssetID: "ph-live"),
             PendingSaveJournalEntry(attemptID: staleAttempt, originalAssetID: "live-1", placeholderAssetID: "ph-stale"),
             PendingSaveJournalEntry(attemptID: failedAttempt, originalAssetID: "failed-1", placeholderAssetID: "ph-failed"),
+            PendingSaveJournalEntry(attemptID: unrelatedFailedAttempt, originalAssetID: "failed-1", placeholderAssetID: "ph-other"),
             PendingSaveJournalEntry(attemptID: ghostAttempt, originalAssetID: "ghost-1", placeholderAssetID: "ph-ghost"),
         ]
 
@@ -372,7 +375,7 @@ final class ImageIntegrityAndBoundaryTests: XCTestCase {
         XCTAssertEqual(merged.matchedPlaceholders, ["live-1": "ph-live"])
         XCTAssertEqual(queue.items["live-1"]?.state, .savingToPhotos(placeholderAssetID: "ph-live"))
         XCTAssertEqual(merged.retirableAttemptIDs, [failedAttempt])
-        XCTAssertEqual(Set(merged.unpairedEntries.map(\.attemptID)), Set([staleAttempt, ghostAttempt]))
+        XCTAssertEqual(Set(merged.unpairedEntries.map(\.attemptID)), Set([staleAttempt, unrelatedFailedAttempt, ghostAttempt]))
         XCTAssertFalse(merged.retirableAttemptIDs.contains(liveAttempt))
     }
 
@@ -601,8 +604,8 @@ final class ImageIntegrityAndBoundaryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: corruptJournalURL), corruptBytes)
 
         // 4. Healthy queue with a live attempt, an unpaired different-attempt entry on the SAME active asset,
-        //    AND a terminal `.saveFailed` asset's resolved attempt:
-        //    ONLY the terminal asset's attemptID is retired; the live attempt AND unpaired non-terminal attempt are preserved!
+        //    a terminal `.saveFailed` asset's EXACT resolved attempt, AND an unrelated attempt on that same terminal asset:
+        //    ONLY the terminal asset's matching `lastResolvedAttemptID` is retired; all other entries are preserved!
         let dir4 = tempDir.appendingPathComponent("attempt-prune", isDirectory: true)
         try FileManager.default.createDirectory(at: dir4, withIntermediateDirectories: true)
         let qURL4 = dir4.appendingPathComponent("shrinkroll-queue.json")
@@ -612,6 +615,7 @@ final class ImageIntegrityAndBoundaryTests: XCTestCase {
         let liveAttempt = UUID()
         let staleAttempt = UUID()
         let terminalAttempt = UUID()
+        let unrelatedTerminalAttempt = UUID()
         func makeJob4(_ id: String) -> CompressionJobSpec {
             CompressionJobSpec(
                 preset: .balanced1080p, codec: .hevc,
@@ -629,7 +633,9 @@ final class ImageIntegrityAndBoundaryTests: XCTestCase {
         try q4.transition("same-orig", to: .savingToPhotos(placeholderAssetID: nil), now: now)
 
         q4.enqueue(job: makeJob4("done-orig"), now: now)
+        try q4.setActiveAttemptID(terminalAttempt, for: "done-orig", now: now)
         try q4.markSaveFailed(for: "done-orig", reason: "rejected", now: now)
+        XCTAssertEqual(q4.items["done-orig"]?.lastResolvedAttemptID, terminalAttempt)
 
         let qStore4 = QueuePersistenceStore(fileURL: qURL4)
         try qStore4.save(q4)
@@ -637,15 +643,20 @@ final class ImageIntegrityAndBoundaryTests: XCTestCase {
         let liveEntry = PendingSaveJournalEntry(attemptID: liveAttempt, originalAssetID: "same-orig", placeholderAssetID: "ph-live")
         let staleEntry = PendingSaveJournalEntry(attemptID: staleAttempt, originalAssetID: "same-orig", placeholderAssetID: "ph-stale")
         let terminalEntry = PendingSaveJournalEntry(attemptID: terminalAttempt, originalAssetID: "done-orig", placeholderAssetID: "ph-done")
-        let rawEntries = try JSONEncoder().encode([liveEntry, staleEntry, terminalEntry])
+        let unrelatedTerminalEntry = PendingSaveJournalEntry(attemptID: unrelatedTerminalAttempt, originalAssetID: "done-orig", placeholderAssetID: "ph-unrelated")
+        let rawEntries = try JSONEncoder().encode([liveEntry, staleEntry, terminalEntry, unrelatedTerminalEntry])
         try rawEntries.write(to: jURL4, options: .atomic)
 
         let jStore4 = PlaceholderJournalStore(fileURL: jURL4)
         let loaded4 = SafetyGuards.loadQueueWithJournalRecovery(queueStore: qStore4, journal: jStore4, supportDir: dir4, now: now)
         XCTAssertFalse(loaded4.queueLoadFailed)
         XCTAssertEqual(loaded4.placeholders, ["same-orig": "ph-live"])
-        XCTAssertEqual(loaded4.unpairedJournalEntries, [staleEntry])
-        XCTAssertEqual(try jStore4.loadAll(), [liveEntry, staleEntry], "Only terminal resolved attemptID should be retired, preserving live and unpaired entries")
+        XCTAssertEqual(loaded4.unpairedJournalEntries, [staleEntry, unrelatedTerminalEntry])
+        XCTAssertEqual(
+            try jStore4.loadAll(),
+            [liveEntry, staleEntry, unrelatedTerminalEntry],
+            "Only the terminal record's exact lastResolvedAttemptID may be retired"
+        )
     }
 
     // MARK: - C10: Delayed Consumer Cancelling After `.finished` Is Buffered Leaves Zero Temp Files
