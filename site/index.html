@@ -3,29 +3,184 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Shrinkroll — Honest $0.99 Photo &amp; Video Compressor</title>
-  <meta name="description" content="On-device video and photo compression and safe camera roll cleanup for iPhone and iPad. AGPL-3.0 open source, zero ads, Data Not Collected.">
+  <title>Shrinkroll — Open-Source On-Device Video &amp; Photo Compressor</title>
+  <meta name="description" content="Shrink large 4K videos and clear old screenshots right on your device. $0.99 paid upfront, AGPL-3.0 open source, zero ads, and Data Not Collected.">
   <link rel="canonical" href="https://nilnag.github.io/shrinkroll/">
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="apple-touch-icon" href="icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Shrinkroll — Nil Nag">
+  <meta property="og:url" content="https://nilnag.github.io/shrinkroll/">
+  <meta property="og:title" content="Shrinkroll — Open-Source On-Device Video &amp; Photo Compressor">
+  <meta property="og:description" content="Shrink large 4K videos and clear old screenshots right on your device. $0.99 once, AGPL-3.0 open source, zero ads, Data Not Collected.">
+  <meta property="og:image" content="https://nilnag.github.io/shrinkroll/og-image.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="Shrinkroll — Open-source on-device video and photo compressor by Nil Nag.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Shrinkroll — Open-Source On-Device Video &amp; Photo Compressor">
+  <meta name="twitter:description" content="Shrink large 4K videos and clear old screenshots right on your device. $0.99 once, AGPL-3.0 open source, Data Not Collected.">
+  <meta name="twitter:image" content="https://nilnag.github.io/shrinkroll/og-image.png">
+  <meta name="twitter:image:alt" content="Shrinkroll — Open-source on-device video and photo compressor by Nil Nag.">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to content</a>
   <div class="wrap">
-    <nav aria-label="Primary">
-      <a class="brand" href="index.html">Shrinkroll</a>
-      <div class="nav-links">
+    <header class="site-header">
+      <a class="brand" href="index.html">
+        <img src="icon.png" width="30" height="30" alt="">
+        <span>Shrinkroll</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
         <a href="index.html" aria-current="page">Home</a>
+        <a href="press.html">Press Kit</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="support.html">Support</a>
+        <a href="https://nilnag.github.io/">Nil Nag</a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <h1>Shrink large 4K videos locally. Keep originals safe.</h1>
+      <p class="lead">Shrinkroll compresses oversized videos and photos right on your iPhone or iPad to hit real upload caps, then helps you clear old screenshots—moving originals only to Apple Photos' 30-day Recently Deleted album after verifying every saved copy.</p>
+
+      <div class="cta-row">
+        <a class="button" href="https://github.com/nilnag/shrinkroll">Inspect source on GitHub</a>
+        <a class="button button-secondary" href="press.html">View Press Kit</a>
+        <a class="button button-secondary" href="support.html">Read Support &amp; FAQ</a>
+      </div>
+
+      <p class="meta-strip">
+        <span>$0.99 paid upfront</span>
+        <span>Data Not Collected</span>
+        <span>AGPL-3.0 source</span>
+        <span>No ads or cookies</span>
+      </p>
+
+      <section aria-labelledby="gallery-heading">
+        <h2 id="gallery-heading">Inside Shrinkroll</h2>
+        <p class="muted">Five core screens covering local 4K video shrinking, biggest-first storage discovery, transparent trust settings, safe screenshot triage, and post-save verification.</p>
+
+        <div class="gallery-grid">
+          <figure class="shot-card">
+            <img src="screenshots/01-hero.png" width="603" height="1311" alt="Shrinkroll before and after video compression screen showing local presets and zero bytes uploaded.">
+            <figcaption>
+              <strong>1. Shrink 4K Videos Locally</strong>
+              Target real decimal caps (Chat 10 MB, Email 25 MB) or Balanced 1080p right on your device.
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card">
+            <img src="screenshots/02-largest.png" width="603" height="1311" alt="Shrinkroll Videos list sorted biggest-first in decimal megabytes and gigabytes with an In iCloud badge.">
+            <figcaption>
+              <strong>2. Find Space Hogs Fast</strong>
+              Videos sort largest-first in decimal MB/GB, with cloud-only items badged clearly so nothing downloads silently.
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card">
+            <img src="screenshots/03-trust.png" width="603" height="1311" alt="Shrinkroll Settings and Trust screen highlighting AGPL-3.0 open source, Data Not Collected, and metadata preservation.">
+            <figcaption>
+              <strong>3. Open Source. Zero Tracking.</strong>
+              AGPL-3.0 source code, Data Not Collected privacy label, zero accounts, and honest Pending vs. Confirmed savings.
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card">
+            <img src="screenshots/04-triage.png" width="603" height="1311" alt="Shrinkroll month-by-month screenshot triage screen with Keep and Queue buttons and 30-day Recently Deleted recovery note.">
+            <figcaption>
+              <strong>4. Clear Old Screenshots Safely</strong>
+              Triage screenshots month by month using swipe gestures or single-tap Keep and Queue buttons.
+            </figcaption>
+          </figure>
+
+          <figure class="shot-card">
+            <img src="screenshots/05-verified.png" width="603" height="1311" alt="Shrinkroll post-save verification checklist confirming playability, size, duration, audio, and metadata before deleting originals.">
+            <figcaption>
+              <strong>5. Checks Copy Before Delete</strong>
+              Re-fetches and verifies every saved Photos asset before offering to move the original to Recently Deleted.
+            </figcaption>
+          </figure>
+        </div>
+
+        <p class="note-bar"><strong>Capture note:</strong> Gallery images above are illustrative simulator demo captures used while physical real-device QA is in progress. Final App Store and Press Kit screenshots will be replaced with measured real-device captures before public release.</p>
+      </section>
+
+      <section aria-labelledby="safety-heading">
+        <h2 id="safety-heading">Safety &amp; metadata preservation</h2>
+        <p class="muted">Shrinkroll never silently overwrites or drops data. Before offering to move an original to 30-day Recently Deleted, it verifies the saved copy in Apple Photos and tells you plainly what is kept.</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Item or Safety Check</th>
+                <th>Behavior in Shrinkroll</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Post-save verification</td>
+                <td>Re-fetches the newly saved <code>PHAsset</code> locally and checks playability, smaller file size, cap compliance, duration (≤0.5s drift), playable audio tracks, and metadata before prompting to move the original.</td>
+                <td><span class="badge-ok">Always verified</span></td>
+              </tr>
+              <tr>
+                <td>Original deletion path</td>
+                <td>Uses <code>PHAssetChangeRequest.deleteAssets(_:)</code> only—originals move to Apple Photos' 30-day Recently Deleted album. Trimmed saves default to <strong>Keep Both</strong>.</td>
+                <td><span class="badge-ok">30-day recovery</span></td>
+              </tr>
+              <tr>
+                <td>Creation date, favorites &amp; user albums</td>
+                <td>Copied onto the newly saved compressed item and verified.</td>
+                <td><span class="badge-ok">Preserved</span></td>
+              </tr>
+              <tr>
+                <td>GPS / location metadata</td>
+                <td>Controlled by the <strong>Preserve GPS / Location Metadata</strong> toggle (ON by default for your library; turn OFF to strip coordinates when sharing).</td>
+                <td><span class="badge-ok">User controlled</span></td>
+              </tr>
+              <tr>
+                <td>Apple Photos captions</td>
+                <td>Preserved on iOS 27+ via Apple's public caption API; not carried over on iOS 17–26 because no public PhotoKit write API exists there (disclosed in-app).</td>
+                <td><span class="badge-note">iOS 27+ only</span></td>
+              </tr>
+              <tr>
+                <td>Delicate formats (Slo-Mo, Cinematic, Spatial, Live Photos, Bursts, Hidden)</td>
+                <td>Skipped automatically with clear non-destructive badges so speed ramps, depth tracks, stereoscopic 3D, or Live links are never broken.</td>
+                <td><span class="badge-ok">Skipped safely</span></td>
+              </tr>
+              <tr>
+                <td>Edited media, RAW+JPEG pairs, multi-track audio &amp; H.264 HDR→SDR</td>
+                <td>Surfaces an explicit pre-encode confirmation warning explaining exactly what changes before encoding starts.</td>
+                <td><span class="badge-note">Warns first</span></td>
+              </tr>
+              <tr>
+                <td>Shared Album links &amp; edit history stacks</td>
+                <td>Not carried over onto new compressed copies (current edits are baked in and disclosed upfront).</td>
+                <td><span class="badge-note">Disclosed</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="callout" aria-labelledby="links-heading">
+        <h2 id="links-heading">Auditable code, clear answers, press assets</h2>
+        <p>Inspect every line of Swift 6 code and our <code>PrivacyInfo.xcprivacy</code> manifest on <a href="https://github.com/nilnag/shrinkroll">GitHub</a>, grab icons and screenshots from the <a href="press.html">Press Kit</a>, or read our plain-language <a href="privacy.html">Privacy Policy</a> and <a href="support.html">Support FAQ</a>.</p>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <p>Nil Nag &middot; App code: AGPL-3.0 &middot; Site &amp; brand art: CC BY-NC-ND 4.0 &middot; Trademarks reserved &middot; Zero cookies.</p>
+      <div class="footer-links">
+        <a href="https://github.com/nilnag/shrinkroll">GitHub</a>
+        <a href="press.html">Press Kit</a>
         <a href="privacy.html">Privacy</a>
         <a href="support.html">Support</a>
         <a href="https://nilnag.github.io/">Nil Nag</a>
       </div>
-    </nav>
-    <main>
-      <h1>Shrinkroll</h1>
-      <p class="lead">Shrink oversized 4K videos and large photos on your iPhone or iPad to fit upload limits—then move originals safely to 30-day Recently Deleted after verifying each saved copy.</p>
-      <p>$0.99 paid upfront · Data Not Collected · GNU AGPL-3.0 source on <a href="https://github.com/nilnag/shrinkroll">GitHub</a>.</p>
-    </main>
-    <footer>
-      <span>Nil Nag &middot; App code: AGPL-3.0 &middot; Site &amp; brand art: CC BY-NC-ND 4.0 &middot; Trademarks reserved.</span>
     </footer>
   </div>
 </body>

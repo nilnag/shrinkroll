@@ -322,8 +322,12 @@ struct PostSaveVerificationSheet: View {
                     }
                     CalmBannerView(systemImage: "clock.badge.checkmark", title: "Pending until Recently Deleted is emptied", message: "Reclaimed space remains pending until you empty Photos Recently Deleted (or after 30 days).", tint: ShrinkrollPalette.slateAccent)
                     CalmBannerView(systemImage: "icloud.and.arrow.up", title: "Recently Deleted Notice", message: PostSaveVerifier.iCloudDeleteWarningMessage, tint: ShrinkrollPalette.slateAccent)
-
-                    VStack(spacing: 10) {
+                }.padding(16)
+            }
+            .safeAreaInset(edge: .bottom) {
+                VStack(spacing: 0) {
+                    Divider()
+                    VStack(spacing: 8) {
                         if !details.hasRevisionProof {
                             Button { viewModel.keepBoth(for: receipt.originalAssetID) } label: { Text("Keep Both (Recommended)").frame(maxWidth: .infinity, minHeight: 44) }
                                 .buttonStyle(.borderedProminent).tint(ShrinkrollPalette.pineButton).disabled(viewModel.isDecisionInFlight)
@@ -338,13 +342,21 @@ struct PostSaveVerificationSheet: View {
                             Button { viewModel.keepBoth(for: receipt.originalAssetID) } label: { Text("Keep Both").frame(maxWidth: .infinity, minHeight: 44) }
                                 .buttonStyle(.bordered).tint(ShrinkrollPalette.slateAccent).disabled(viewModel.isDecisionInFlight)
                         }
-                        Button { viewModel.deferVerificationDecision() } label: { Text("Decide Later").frame(maxWidth: .infinity, minHeight: 44) }
-                            .tint(ShrinkrollPalette.slateAccent).disabled(viewModel.isDecisionInFlight)
-                    }.padding(.top, 4)
-                }.padding(16)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                }
+                .background(.bar)
             }
             .navigationTitle("Post-Save Verification")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Decide Later") { viewModel.deferVerificationDecision() }
+                        .tint(ShrinkrollPalette.slateAccent)
+                        .disabled(viewModel.isDecisionInFlight)
+                }
+            }
             .interactiveDismissDisabled(true)
         }
     }

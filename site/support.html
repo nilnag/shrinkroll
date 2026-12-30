@@ -3,29 +3,100 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Support — Shrinkroll</title>
-  <meta name="description" content="Support, FAQ, and direct contact information for Shrinkroll.">
+  <title>Support &amp; FAQ — Shrinkroll</title>
+  <meta name="description" content="Plain-language answers on 30-day Recently Deleted recovery, Pending vs Confirmed savings, Limited Library access, HDR/HEVC, trimmed clips, and direct support for Shrinkroll.">
   <link rel="canonical" href="https://nilnag.github.io/shrinkroll/support.html">
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="apple-touch-icon" href="icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Shrinkroll — Nil Nag">
+  <meta property="og:url" content="https://nilnag.github.io/shrinkroll/support.html">
+  <meta property="og:title" content="Support &amp; FAQ — Shrinkroll">
+  <meta property="og:description" content="Practical FAQ and direct support contact for Shrinkroll by Nil Nag.">
+  <meta property="og:image" content="https://nilnag.github.io/shrinkroll/og-image.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="Shrinkroll — Open-source on-device video and photo compressor by Nil Nag.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Support &amp; FAQ — Shrinkroll">
+  <meta name="twitter:description" content="Practical FAQ and direct support contact for Shrinkroll by Nil Nag.">
+  <meta name="twitter:image" content="https://nilnag.github.io/shrinkroll/og-image.png">
+  <meta name="twitter:image:alt" content="Shrinkroll — Open-source on-device video and photo compressor by Nil Nag.">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to content</a>
   <div class="wrap">
-    <nav aria-label="Primary">
-      <a class="brand" href="index.html">Shrinkroll</a>
-      <div class="nav-links">
+    <header class="site-header">
+      <a class="brand" href="index.html">
+        <img src="icon.png" width="30" height="30" alt="">
+        <span>Shrinkroll</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
         <a href="index.html">Home</a>
+        <a href="press.html">Press Kit</a>
         <a href="privacy.html">Privacy</a>
         <a href="support.html" aria-current="page">Support</a>
         <a href="https://nilnag.github.io/">Nil Nag</a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <h1>Support &amp; FAQ</h1>
+      <p class="lead">Clear answers on how Shrinkroll protects your originals, handles storage savings, and treats special photo and video formats—plus direct email support with no account required.</p>
+
+      <div class="faq-item">
+        <h2>Can I recover an original after moving it?</h2>
+        <p>Yes. Shrinkroll never permanently erases photos or videos. Originals move only to Apple Photos' <strong>Recently Deleted</strong> album, where they remain recoverable for <strong>30 days</strong> unless you empty that album manually. Note: if iCloud Photos is turned on, moving an item to Recently Deleted removes it across your synced Apple devices until restored.</p>
       </div>
-    </nav>
-    <main>
-      <h1>Support</h1>
-      <p>Need help or want to report a bug? Email <a href="mailto:nilnag@stevenhay.com">nilnag@stevenhay.com</a> (no GitHub account required) or open an issue at <a href="https://github.com/nilnag/shrinkroll/issues">github.com/nilnag/shrinkroll/issues</a>.</p>
-      <p>For private security or privacy issues, use email or GitHub Private Vulnerability Reporting under the repository's <strong>Security</strong> tab.</p>
+
+      <div class="faq-item">
+        <h2>Why does Shrinkroll show &ldquo;Pending&rdquo; vs. &ldquo;Confirmed&rdquo; savings?</h2>
+        <p>Because originals stay inside Apple Photos' 30-day <strong>Recently Deleted</strong> album until you empty it, iOS does not reclaim that storage immediately. Shrinkroll tracks those bytes honestly as <strong>Pending</strong> so we never exaggerate freed space. After you empty Recently Deleted in Apple Photos, tap <strong>I Emptied Recently Deleted</strong> in Settings &amp; Trust to move that total into <strong>Confirmed</strong>.</p>
+      </div>
+
+      <div class="faq-item">
+        <h2>How does Limited Photo Library access work?</h2>
+        <p>You do not have to grant Full Library access. If you choose <strong>Limit Access</strong>, Shrinkroll works smoothly on the items you picked and displays a calm inline <strong>Select More Photos&hellip;</strong> bar whenever you want to add more videos or screenshots through Apple's system picker.</p>
+      </div>
+
+      <div class="faq-item">
+        <h2>Why are some videos or photos skipped or shown with a warning first?</h2>
+        <p>Shrinkroll automatically skips formats that standard re-encoding would damage: <strong>Slow-Motion</strong> (variable speed ramps), <strong>Cinematic</strong> (depth/focus tracks), <strong>Spatial</strong> (stereoscopic 3D tracks), <strong>Live Photos</strong> (linked motion pairs), <strong>Burst stacks</strong>, and <strong>Hidden</strong> items.</p>
+        <p>For <strong>non-destructively edited items</strong>, <strong>RAW+JPEG pairs</strong>, and <strong>multi-track audio clips</strong> (such as stereo plus Spatial Audio), Shrinkroll shows a clear confirmation warning before starting so you decide whether to bake in edits, discard the paired RAW later, or mix down to stereo AAC.</p>
+      </div>
+
+      <div class="faq-item">
+        <h2>Does Shrinkroll keep HDR video? What happens if I pick H.264?</h2>
+        <p>With the default <strong>HEVC</strong> codec, Shrinkroll preserves supported HDR color profiles (including Dolby Vision / HLG / PQ) and verifies the saved output. Switching to <strong>H.264</strong> for older device compatibility converts HDR clips to standard dynamic range (SDR / BT.709), and Shrinkroll always warns you before starting that encode.</p>
+      </div>
+
+      <div class="faq-item">
+        <h2>Why did Shrinkroll ask me to trim a long video, and why is &ldquo;Keep Both&rdquo; the default?</h2>
+        <p>Strict size targets like <strong>Chat 10 MB</strong> or <strong>Email 25 MB</strong> use exact decimal megabytes (1 MB = 1,000,000 bytes) with a minimum quality floor of 150 kbps so video stays watchable. When a clip is too long to fit at usable quality, Shrinkroll tells you the maximum duration that fits and lets you trim or pick a larger preset. Whenever you save a trimmed copy, Shrinkroll defaults to <strong>Keep Both</strong> and requires explicit confirmation before moving the full-length original to Recently Deleted.</p>
+      </div>
+
+      <div class="faq-item">
+        <h2>What happens if Shrinkroll closes or is interrupted mid-save?</h2>
+        <p>Shrinkroll persists its batch queue and a recovery journal to local storage after every state step. If the app closes while saving to Photos or between saving and prompting to delete, relaunching resumes safely—verifying the saved copy and letting you choose <strong>Move Original to Recently Deleted</strong> or <strong>Keep Both</strong> without re-encoding. If you switch apps mid-encode, Shrinkroll cancels the incomplete temp file cleanly and restarts that item cleanly from the beginning when you return.</p>
+      </div>
+
+      <section class="callout" aria-labelledby="contact-heading">
+        <h2 id="contact-heading">Direct contact &amp; bug reports</h2>
+        <p>Need help or found a bug? Email <a href="mailto:nilnag@stevenhay.com">nilnag@stevenhay.com</a> (no GitHub account required) or open a public issue at <a href="https://github.com/nilnag/shrinkroll/issues">github.com/nilnag/shrinkroll/issues</a> with your device model, iOS/iPadOS version, and steps to reproduce.</p>
+        <p>For private security or privacy reports, email <a href="mailto:nilnag@stevenhay.com">nilnag@stevenhay.com</a> or use <strong>GitHub Private Vulnerability Reporting</strong> at <a href="https://github.com/nilnag/shrinkroll/security">github.com/nilnag/shrinkroll/security</a>.</p>
+      </section>
     </main>
-    <footer>
-      <span>Nil Nag &middot; App code: AGPL-3.0 &middot; Site &amp; brand art: CC BY-NC-ND 4.0 &middot; Trademarks reserved.</span>
+
+    <footer class="site-footer">
+      <p>Nil Nag &middot; App code: AGPL-3.0 &middot; Site &amp; brand art: CC BY-NC-ND 4.0 &middot; Trademarks reserved &middot; Zero cookies.</p>
+      <div class="footer-links">
+        <a href="https://github.com/nilnag/shrinkroll">GitHub</a>
+        <a href="press.html">Press Kit</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="support.html">Support</a>
+        <a href="https://nilnag.github.io/">Nil Nag</a>
+      </div>
     </footer>
   </div>
 </body>

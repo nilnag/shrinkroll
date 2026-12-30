@@ -226,6 +226,9 @@
     "Shrinkroll": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Shrinkroll" } } }
     },
+    "Similar": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Similar" } } }
+    },
     "Similar & Screenshots": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Similar & Screenshots" } } }
     },

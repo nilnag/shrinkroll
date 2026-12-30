@@ -40,7 +40,7 @@ enum PhotosSegment: String, CaseIterable, Identifiable, Sendable {
     var title: String {
         switch self {
         case .triage: "Triage"
-        case .similarAndScreenshots: "Similar & Screenshots"
+        case .similarAndScreenshots: "Similar"
         case .largePhotos: "Large Photos"
         }
     }

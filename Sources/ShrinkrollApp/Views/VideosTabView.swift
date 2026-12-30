@@ -247,31 +247,31 @@ struct VideosTabView: View {
                 StatusBadgePill(text: viewModel.defaultCodec.displayName, tint: ShrinkrollPalette.slateAccent)
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(CompressionPreset.allCases, id: \.self) { preset in
-                        let isSelected = viewModel.selectedPreset == preset
-                        Button {
-                            if reduceMotion {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
+                ForEach(CompressionPreset.allCases, id: \.self) { preset in
+                    let isSelected = viewModel.selectedPreset == preset
+                    Button {
+                        if reduceMotion {
+                            viewModel.selectedPreset = preset
+                        } else {
+                            withAnimation(.easeInOut(duration: 0.18)) {
                                 viewModel.selectedPreset = preset
-                            } else {
-                                withAnimation(.easeInOut(duration: 0.18)) {
-                                    viewModel.selectedPreset = preset
-                                }
                             }
-                        } label: {
-                            Text(preset.displayName)
-                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelected ? Color.white : ShrinkrollPalette.slateAccent)
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 44)
-                                .background(
-                                    isSelected ? ShrinkrollPalette.slateButton : ShrinkrollPalette.slateAccent.opacity(0.1),
-                                    in: Capsule()
-                                )
                         }
-                        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+                    } label: {
+                        Text(preset.displayName)
+                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                            .foregroundStyle(isSelected ? Color.white : ShrinkrollPalette.slateAccent)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .padding(.horizontal, 10)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(
+                                isSelected ? ShrinkrollPalette.slateButton : ShrinkrollPalette.slateAccent.opacity(0.1),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            )
                     }
+                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
                 }
             }
 

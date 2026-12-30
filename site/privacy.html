@@ -4,29 +4,105 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Privacy Policy — Shrinkroll</title>
-  <meta name="description" content="Shrinkroll collects zero personal data. Compression runs on-device with no developer servers, no ads, and no tracking.">
+  <meta name="description" content="Shrinkroll collects zero personal data (Data Not Collected). All video and photo compression runs on your device with zero developer servers, ads, or analytics.">
   <link rel="canonical" href="https://nilnag.github.io/shrinkroll/privacy.html">
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="apple-touch-icon" href="icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Shrinkroll — Nil Nag">
+  <meta property="og:url" content="https://nilnag.github.io/shrinkroll/privacy.html">
+  <meta property="og:title" content="Privacy Policy — Shrinkroll">
+  <meta property="og:description" content="Shrinkroll collects zero personal data. Compression runs 100% on-device with no developer servers, no ads, and no tracking.">
+  <meta property="og:image" content="https://nilnag.github.io/shrinkroll/og-image.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta property="og:image:alt" content="Shrinkroll — Open-source on-device video and photo compressor by Nil Nag.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Privacy Policy — Shrinkroll">
+  <meta name="twitter:description" content="Shrinkroll collects zero personal data. Compression runs 100% on-device with no developer servers, no ads, and no tracking.">
+  <meta name="twitter:image" content="https://nilnag.github.io/shrinkroll/og-image.png">
+  <meta name="twitter:image:alt" content="Shrinkroll — Open-source on-device video and photo compressor by Nil Nag.">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to content</a>
   <div class="wrap">
-    <nav aria-label="Primary">
-      <a class="brand" href="index.html">Shrinkroll</a>
-      <div class="nav-links">
+    <header class="site-header">
+      <a class="brand" href="index.html">
+        <img src="icon.png" width="30" height="30" alt="">
+        <span>Shrinkroll</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
         <a href="index.html">Home</a>
+        <a href="press.html">Press Kit</a>
         <a href="privacy.html" aria-current="page">Privacy</a>
         <a href="support.html">Support</a>
         <a href="https://nilnag.github.io/">Nil Nag</a>
-      </div>
-    </nav>
-    <main>
+      </nav>
+    </header>
+
+    <main id="main">
       <h1>Privacy Policy</h1>
-      <p><strong>Shrinkroll collects no personal data (App Store: Data Not Collected).</strong> All photo and video compression runs on-device with zero accounts, zero analytics, zero ads, and no developer or third-party servers. Optional iCloud Photo downloads use only Apple's Photos framework after you tap to download.</p>
-      <p>Deleting Shrinkroll removes its local sandbox data, but does not remove media already saved into Apple Photos.</p>
-      <p>Report privacy or security concerns privately by emailing <a href="mailto:nilnag@stevenhay.com">nilnag@stevenhay.com</a> or using GitHub Private Vulnerability Reporting under <a href="https://github.com/nilnag/shrinkroll/security">github.com/nilnag/shrinkroll</a>.</p>
+      <p class="lead">Effective December 29, 2026. The short version: Shrinkroll collects zero personal data (App Store label: <strong>Data Not Collected</strong>). Your photos and videos never leave your device to any Nil Nag or third-party server.</p>
+
+      <h2>On-device processing &amp; zero servers</h2>
+      <ul class="clean-list">
+        <li><strong>Zero collection:</strong> Shrinkroll has no user accounts, no ads, no analytics SDKs, no crash-reporting SDKs, and no developer servers.</li>
+        <li><strong>100% local compression &amp; triage:</strong> Video encoding, image compression, and Vision similarity grouping run directly on your iPhone or iPad.</li>
+        <li><strong>Optional Apple Photos cloud downloads:</strong> Items stored only in Apple iCloud Photos are clearly badged and never downloaded silently. Downloads happen strictly through Apple's Photos framework after you tap to download—with an extra confirmation prompt if you are on cellular data.</li>
+        <li><strong>GPS / location metadata control:</strong> A clear <strong>Preserve GPS</strong> toggle in Settings lets you keep original location coordinates in your personal library (default ON) or strip them from compressed copies before sharing.</li>
+      </ul>
+
+      <h2>Declared Required-Reason APIs (<code>PrivacyInfo.xcprivacy</code>)</h2>
+      <p>Shrinkroll ships an inspectable <code>PrivacyInfo.xcprivacy</code> manifest with <code>NSPrivacyTracking = false</code>, empty tracking domains, and empty collected data types. It declares only the three local Apple system APIs required to operate:</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Apple API Category</th>
+              <th>Declared Reason</th>
+              <th>How Shrinkroll Uses It Locally</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>NSPrivacyAccessedAPICategoryUserDefaults</code></td>
+              <td><code>CA92.1</code></td>
+              <td>Stores app-local preferences (default codec, Preserve GPS toggle, savings ledger, and one-shot review prompt flag).</td>
+            </tr>
+            <tr>
+              <td><code>NSPrivacyAccessedAPICategoryFileTimestamp</code></td>
+              <td><code>C617.1</code></td>
+              <td>Reads timestamps of local temporary export files created and cleaned up inside the app sandbox.</td>
+            </tr>
+            <tr>
+              <td><code>NSPrivacyAccessedAPICategoryDiskSpace</code></td>
+              <td><code>E174.1</code></td>
+              <td>Checks free local storage before starting an encode so your device does not run out of disk space mid-export.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>Deleting Shrinkroll vs. your Photos library</h2>
+      <p>Deleting the Shrinkroll app removes its local preferences, queue journal, and temporary sandbox files from your device. It does <strong>not</strong> remove compressed videos or photos you already saved into Apple Photos, and it does not empty Apple Photos' 30-day <strong>Recently Deleted</strong> album. You manage saved media directly in Apple Photos.</p>
+
+      <h2>This website (nilnag.github.io/shrinkroll)</h2>
+      <p>This static project site sets <strong>zero cookies</strong>, loads <strong>zero JavaScript</strong>, embeds <strong>zero analytics</strong>, and loads <strong>zero external fonts or trackers</strong>. It is hosted on GitHub Pages, which processes standard HTTP request logs to serve pages securely over HTTPS under <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub's Privacy Statement</a>.</p>
+
+      <h2>Verify our claims &amp; report privacy issues privately</h2>
+      <p>You can audit Shrinkroll's full GNU AGPL-3.0 source code and <code>PrivacyInfo.xcprivacy</code> manifest at <a href="https://github.com/nilnag/shrinkroll">github.com/nilnag/shrinkroll</a>. To report a security or privacy concern privately, email <a href="mailto:nilnag@stevenhay.com">nilnag@stevenhay.com</a> or use <strong>GitHub Private Vulnerability Reporting</strong> under <a href="https://github.com/nilnag/shrinkroll/security">github.com/nilnag/shrinkroll/security</a>. Never share private photos or personal data in public issues.</p>
     </main>
-    <footer>
-      <span>Nil Nag &middot; App code: AGPL-3.0 &middot; Site &amp; brand art: CC BY-NC-ND 4.0 &middot; Trademarks reserved.</span>
+
+    <footer class="site-footer">
+      <p>Nil Nag &middot; App code: AGPL-3.0 &middot; Site &amp; brand art: CC BY-NC-ND 4.0 &middot; Trademarks reserved &middot; Zero cookies.</p>
+      <div class="footer-links">
+        <a href="https://github.com/nilnag/shrinkroll">GitHub</a>
+        <a href="press.html">Press Kit</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="support.html">Support</a>
+        <a href="https://nilnag.github.io/">Nil Nag</a>
+      </div>
     </footer>
   </div>
 </body>
