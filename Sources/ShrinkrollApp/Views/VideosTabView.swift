@@ -4,6 +4,7 @@ import SwiftUI
 struct VideosTabView: View {
     @Environment(AppViewModel.self) private var viewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var isBatchSelecting = false
     @State private var selectedVideoIDs: Set<String> = []
@@ -247,7 +248,10 @@ struct VideosTabView: View {
                 StatusBadgePill(text: viewModel.defaultCodec.displayName, tint: ShrinkrollPalette.slateAccent)
             }
 
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 8)], spacing: 8) {
+            let presetColumns = dynamicTypeSize.isAccessibilitySize
+                ? [GridItem(.flexible())]
+                : [GridItem(.adaptive(minimum: 140), spacing: 8)]
+            LazyVGrid(columns: presetColumns, spacing: 8) {
                 ForEach(CompressionPreset.allCases, id: \.self) { preset in
                     let isSelected = viewModel.selectedPreset == preset
                     Button {
@@ -263,8 +267,9 @@ struct VideosTabView: View {
                             .font(.subheadline.weight(isSelected ? .semibold : .regular))
                             .foregroundStyle(isSelected ? Color.white : ShrinkrollPalette.slateAccent)
                             .multilineTextAlignment(.center)
-                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .background(
                                 isSelected ? ShrinkrollPalette.slateButton : ShrinkrollPalette.slateAccent.opacity(0.1),

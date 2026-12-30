@@ -13,9 +13,11 @@ import base64
 import html
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -411,10 +413,10 @@ def build_framed_screenshot_html(
     h_esc = html.escape(headline)
     s_esc = html.escape(subhead)
     if device == "iphone":
-        pad_top, pad_x, pad_bot = 68, 42, 40
-        h_size, s_size, gap = 46, 21, 14
-        bezel_pad, bezel_r, screen_r = 14, 58, 46
-        frame_w, frame_h = 468, 1014
+        pad_top, pad_x, pad_bot = 48, 36, 34
+        h_size, s_size, gap = 42, 19, 10
+        bezel_pad, bezel_r, screen_r = 12, 54, 44
+        frame_w, frame_h = 440, 954
     else:
         pad_top, pad_x, pad_bot = 64, 60, 44
         h_size, s_size, gap = 54, 24, 14
@@ -430,8 +432,8 @@ html,body{{margin:0;padding:0;width:{logical_w}px;height:{logical_h}px;overflow:
     linear-gradient(155deg, #132a38 0%, #1e4962 100%);
   font-family:{SANS};color:#ffffff;}}
 .stage{{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;
-  justify-content:space-between;padding:{pad_top}px {pad_x}px {pad_bot}px;}}
-.copy{{text-align:center;max-width:94%;}}
+  justify-content:space-between;gap:24px;padding:{pad_top}px {pad_x}px {pad_bot}px;}}
+.copy{{text-align:center;max-width:94%;margin-bottom:4px;}}
 h1{{margin:0 0 {gap}px;font-size:{h_size}px;line-height:1.08;font-weight:750;
   letter-spacing:-0.025em;color:#ffffff;}}
 p{{margin:0;font-family:{BODY};font-size:{s_size}px;line-height:1.35;font-weight:500;
@@ -451,6 +453,45 @@ p{{margin:0;font-family:{BODY};font-size:{s_size}px;line-height:1.35;font-weight
   <div class="bezel"><div class="screen"><img src="data:image/png;base64,{b64_png}" alt=""/></div></div>
 </div>
 </body></html>"""
+
+
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+FORBIDDEN_PNG_CHUNKS = frozenset({b"tRNS", b"tEXt", b"zTXt", b"iTXt", b"eXIf", b"tIME"})
+
+
+def ensure_srgb_png_chunk(png_path: Path) -> None:
+    """Validate opaque RGB/gray PNG with no metadata/alpha chunks and ensure an sRGB chunk."""
+    raw = png_path.read_bytes()
+    if not raw.startswith(PNG_SIG):
+        raise SystemExit(f"Invalid PNG signature in {png_path}")
+    pos = len(PNG_SIG)
+    chunks: list[tuple[bytes, bytes, bytes]] = []
+    has_srgb = False
+    while pos < len(raw):
+        length, ctype = struct.unpack(">I4s", raw[pos : pos + 8])
+        end = pos + 8 + length + 4
+        if end > len(raw):
+            raise SystemExit(f"Truncated PNG chunk {ctype!r} in {png_path}")
+        data = raw[pos + 8 : pos + 8 + length]
+        full = raw[pos:end]
+        pos = end
+        if ctype in FORBIDDEN_PNG_CHUNKS:
+            raise SystemExit(f"Forbidden PNG chunk {ctype!r} present in {png_path}")
+        if ctype == b"IHDR":
+            if length != 13 or data[9] not in (0, 2):
+                raise SystemExit(f"Non-opaque or invalid IHDR in {png_path}")
+        elif ctype == b"sRGB":
+            has_srgb = True
+        chunks.append((ctype, data, full))
+    if not chunks or chunks[0][0] != b"IHDR" or chunks[-1][0] != b"IEND":
+        raise SystemExit(f"Invalid IHDR/IEND framing in {png_path}")
+    if has_srgb:
+        return
+    srgb_payload = b"\x00"  # Perceptual rendering intent
+    srgb_crc = zlib.crc32(b"sRGB" + srgb_payload) & 0xFFFFFFFF
+    srgb_chunk = struct.pack(">I4s", 1, b"sRGB") + srgb_payload + struct.pack(">I", srgb_crc)
+    rebuilt = PNG_SIG + chunks[0][2] + srgb_chunk + b"".join(c[2] for c in chunks[1:])
+    png_path.write_bytes(rebuilt)
 
 
 def render_html_to_opaque_png(
@@ -497,13 +538,15 @@ def render_html_to_opaque_png(
                 "sRGB",
                 "-resize",
                 f"{width}x{height}!",
-                "-strip",
                 "-define",
-                "png:exclude-chunk=date,time,tEXt,zTXt,iTXt",
+                "png:exclude-chunk=date,time,tEXt,zTXt,iTXt,eXIf,pHYs,bKGD,tIME,gAMA,cHRM",
+                "-define",
+                "png:include-chunk=sRGB",
                 f"PNG24:{png_out}",
             ],
             check=True,
         )
+        ensure_srgb_png_chunk(png_out)
 
 
 def render_svg_to_opaque_png(
@@ -621,13 +664,15 @@ def frame_screenshots(browser: str, magick: str, raw_dir: Path, root: Path) -> N
                 "Lanczos",
                 "-resize",
                 "603x1311!",
-                "-strip",
                 "-define",
-                "png:exclude-chunk=date,time,tEXt,zTXt,iTXt",
+                "png:exclude-chunk=date,time,tEXt,zTXt,iTXt,eXIf,pHYs,bKGD,tIME,gAMA,cHRM",
+                "-define",
+                "png:include-chunk=sRGB",
                 f"PNG24:{web_out}",
             ],
             check=True,
         )
+        ensure_srgb_png_chunk(web_out)
         print(f"Framed {iphone_out.relative_to(root)} (1206x2622) + {web_out.relative_to(root)} (603x1311)")
 
         ipad_b64 = base64.b64encode((raw_dir / f"ipad-{raw_screen}.png").read_bytes()).decode("ascii")

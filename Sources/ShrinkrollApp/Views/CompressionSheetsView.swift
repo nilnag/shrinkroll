@@ -238,6 +238,7 @@ struct BeforeAfterPreviewSheet: View {
 
 struct PostSaveVerificationSheet: View {
     @Environment(AppViewModel.self) private var viewModel
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let receipt: VerifiedSaveReceipt
     let inspection: SavedAssetInspection
     let capturedGeneration: UInt64
@@ -264,6 +265,19 @@ struct PostSaveVerificationSheet: View {
                                 .monospacedDigit()
                         }
                     }
+                    if !details.hasRevisionProof {
+                        CalmBannerView(
+                            systemImage: "lock.shield",
+                            title: "Legacy Record — Keep Both Required",
+                            message: "Original revision could not be verified for this legacy record. Keep Both is required.",
+                            tint: ShrinkrollPalette.cautionAccent
+                        )
+                    }
+                    if receipt.wasTrimmed {
+                        CalmBannerView(systemImage: "scissors", title: "Trimmed Copy — Keep Both Recommended", message: receipt.trimmedFootageWarning ?? PostSaveVerifier.trimmedWarningMessage, tint: ShrinkrollPalette.cautionAccent)
+                    }
+                    CalmBannerView(systemImage: "icloud.and.arrow.up", title: "Recently Deleted Notice", message: PostSaveVerifier.iCloudDeleteWarningMessage, tint: ShrinkrollPalette.slateAccent)
+
                     VStack(alignment: .leading, spacing: 8) {
                         checkRow(details.kind == .video ? "Saved Copy Re-Fetched & Playable" : "Saved Copy Re-Fetched & Decodable", inspection.descriptor.isPlayableOrDecodable)
                         if details.kind == .video {
@@ -309,46 +323,26 @@ struct PostSaveVerificationSheet: View {
                     .buttonStyle(.bordered).tint(ShrinkrollPalette.slateAccent)
                     .disabled(isLoadingCompare || viewModel.isDecisionInFlight)
 
-                    if !details.hasRevisionProof {
-                        CalmBannerView(
-                            systemImage: "lock.shield",
-                            title: "Legacy Record — Keep Both Required",
-                            message: "Original revision could not be verified for this legacy record. Keep Both is required.",
-                            tint: ShrinkrollPalette.cautionAccent
-                        )
-                    }
-                    if receipt.wasTrimmed {
-                        CalmBannerView(systemImage: "scissors", title: "Trimmed Copy — Keep Both Recommended", message: receipt.trimmedFootageWarning ?? PostSaveVerifier.trimmedWarningMessage, tint: ShrinkrollPalette.cautionAccent)
-                    }
                     CalmBannerView(systemImage: "clock.badge.checkmark", title: "Pending until Recently Deleted is emptied", message: "Reclaimed space remains pending until you empty Photos Recently Deleted (or after 30 days).", tint: ShrinkrollPalette.slateAccent)
-                    CalmBannerView(systemImage: "icloud.and.arrow.up", title: "Recently Deleted Notice", message: PostSaveVerifier.iCloudDeleteWarningMessage, tint: ShrinkrollPalette.slateAccent)
+
+                    if dynamicTypeSize.isAccessibilitySize {
+                        decisionButtons(details: details, keepBothPrimary: keepBothPrimary)
+                            .padding(.top, 4)
+                    }
                 }.padding(16)
             }
             .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 0) {
-                    Divider()
-                    VStack(spacing: 8) {
-                        if !details.hasRevisionProof {
-                            Button { viewModel.keepBoth(for: receipt.originalAssetID) } label: { Text("Keep Both (Recommended)").frame(maxWidth: .infinity, minHeight: 44) }
-                                .buttonStyle(.borderedProminent).tint(ShrinkrollPalette.pineButton).disabled(viewModel.isDecisionInFlight)
-                        } else if keepBothPrimary {
-                            Button { viewModel.keepBoth(for: receipt.originalAssetID) } label: { Text("Keep Both (Recommended)").frame(maxWidth: .infinity, minHeight: 44) }
-                                .buttonStyle(.borderedProminent).tint(ShrinkrollPalette.pineButton).disabled(viewModel.isDecisionInFlight)
-                            Button(role: .destructive) { Task { await viewModel.acceptVerifiedDelete(for: receipt) } } label: { Text("Move Original to Recently Deleted").frame(maxWidth: .infinity, minHeight: 44) }
-                                .buttonStyle(.bordered).disabled(viewModel.isDecisionInFlight)
-                        } else {
-                            Button(role: .destructive) { Task { await viewModel.acceptVerifiedDelete(for: receipt) } } label: { Text("Move Original to Recently Deleted").frame(maxWidth: .infinity, minHeight: 44) }
-                                .buttonStyle(.borderedProminent).tint(ShrinkrollPalette.pineButton).disabled(viewModel.isDecisionInFlight)
-                            Button { viewModel.keepBoth(for: receipt.originalAssetID) } label: { Text("Keep Both").frame(maxWidth: .infinity, minHeight: 44) }
-                                .buttonStyle(.bordered).tint(ShrinkrollPalette.slateAccent).disabled(viewModel.isDecisionInFlight)
-                        }
+                if !dynamicTypeSize.isAccessibilitySize {
+                    VStack(spacing: 0) {
+                        Divider()
+                        decisionButtons(details: details, keepBothPrimary: keepBothPrimary)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
+                    .background(.bar)
                 }
-                .background(.bar)
             }
-            .navigationTitle("Post-Save Verification")
+            .navigationTitle("Verify Copy")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -358,6 +352,26 @@ struct PostSaveVerificationSheet: View {
                 }
             }
             .interactiveDismissDisabled(true)
+        }
+    }
+
+    @ViewBuilder
+    private func decisionButtons(details: VerificationDisplayDetails, keepBothPrimary: Bool) -> some View {
+        VStack(spacing: 8) {
+            if !details.hasRevisionProof {
+                Button { viewModel.keepBoth(for: receipt.originalAssetID) } label: { Text("Keep Both (Recommended)").frame(maxWidth: .infinity, minHeight: 44) }
+                    .buttonStyle(.borderedProminent).tint(ShrinkrollPalette.pineButton).disabled(viewModel.isDecisionInFlight)
+            } else if keepBothPrimary {
+                Button { viewModel.keepBoth(for: receipt.originalAssetID) } label: { Text("Keep Both (Recommended)").frame(maxWidth: .infinity, minHeight: 44) }
+                    .buttonStyle(.borderedProminent).tint(ShrinkrollPalette.pineButton).disabled(viewModel.isDecisionInFlight)
+                Button(role: .destructive) { Task { await viewModel.acceptVerifiedDelete(for: receipt) } } label: { Text("Move Original to Recently Deleted").frame(maxWidth: .infinity, minHeight: 44) }
+                    .buttonStyle(.bordered).disabled(viewModel.isDecisionInFlight)
+            } else {
+                Button(role: .destructive) { Task { await viewModel.acceptVerifiedDelete(for: receipt) } } label: { Text("Move Original to Recently Deleted").frame(maxWidth: .infinity, minHeight: 44) }
+                    .buttonStyle(.borderedProminent).tint(ShrinkrollPalette.pineButton).disabled(viewModel.isDecisionInFlight)
+                Button { viewModel.keepBoth(for: receipt.originalAssetID) } label: { Text("Keep Both").frame(maxWidth: .infinity, minHeight: 44) }
+                    .buttonStyle(.bordered).tint(ShrinkrollPalette.slateAccent).disabled(viewModel.isDecisionInFlight)
+            }
         }
     }
 

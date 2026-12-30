@@ -517,29 +517,37 @@ enum DemoFixtures {
     }
 
     static func makeSnapshot(screen: String?, captionOSAvailable: Bool) -> Snapshot {
-        let base = Date(timeIntervalSince1970: 1_766_500_000)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        let base = cal.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 17, minute: 26))
+            ?? Date(timeIntervalSince1970: 1_798_046_760)
         let coord = Coordinate2D(latitude: 37.7749, longitude: -122.4194)
+        func monthKey(for date: Date) -> String {
+            let comps = cal.dateComponents([.year, .month], from: date)
+            return String(format: "%04d-%02d", comps.year ?? 2026, comps.month ?? 12)
+        }
         func vid(_ id: String, _ dt: TimeInterval, _ dur: TimeInterval, _ bytes: Int64?, _ hdr: Bool, _ desc: MediaDescriptor) -> VideoAssetItem {
             VideoAssetItem(id: id, creationDate: base.addingTimeInterval(dt), durationSeconds: dur, pixelWidth: 3840, pixelHeight: 2160, knownByteSize: bytes, isInCloud: desc.isInCloud, isHDR: hdr, audioTrackCount: max(1, desc.audioTrackCount), videoTrackCount: 1, descriptor: desc, location: coord, caption: nil, isFavorite: id == "demo-v1", userAlbumIDs: [], hasVerifiedTrackCounts: true)
         }
-        func pic(_ id: String, _ month: String, _ dt: TimeInterval, _ bytes: Int64, _ shot: Bool, _ live: Bool = false) -> PhotoAssetItem {
-            PhotoAssetItem(id: id, monthKey: month, creationDate: base.addingTimeInterval(dt), pixelWidth: 4032, pixelHeight: 3024, knownByteSize: bytes, isInCloud: false, isScreenshot: shot, descriptor: MediaDescriptor(isLivePhoto: live), location: nil, caption: nil, isFavorite: false, userAlbumIDs: [])
+        func pic(_ id: String, _ dt: TimeInterval, _ bytes: Int64, _ shot: Bool, _ live: Bool = false) -> PhotoAssetItem {
+            let created = base.addingTimeInterval(dt)
+            return PhotoAssetItem(id: id, monthKey: monthKey(for: created), creationDate: created, pixelWidth: 4032, pixelHeight: 3024, knownByteSize: bytes, isInCloud: false, isScreenshot: shot, descriptor: MediaDescriptor(isLivePhoto: live), location: nil, caption: nil, isFavorite: false, userAlbumIDs: [])
         }
         let videos = [
             vid("demo-v1", 0, 142, 1_480_000_000, true, MediaDescriptor(audioTrackCount: 1, isHDR: true)),
-            vid("demo-v2", -86_400, 68, 842_000_000, true, MediaDescriptor(isEdited: true, audioTrackCount: 2, isHDR: true)),
-            vid("demo-v3", -172_800, 95, nil, false, MediaDescriptor(audioTrackCount: 1, isInCloud: true)),
-            vid("demo-v4", -259_200, 34, 312_000_000, false, MediaDescriptor(isSlowMotion: true, audioTrackCount: 1)),
-            vid("demo-v5", -345_600, 48, 420_000_000, true, MediaDescriptor(isCinematic: true, audioTrackCount: 1, isHDR: true)),
-            vid("demo-v6", -432_000, 22, 265_000_000, true, MediaDescriptor(isSpatialVideo: true, audioTrackCount: 1, isHDR: true)),
-            vid("demo-v7", -518_400, 3, 18_400_000, false, MediaDescriptor(isLivePhoto: true, audioTrackCount: 1))
+            vid("demo-v2", -86_400, 95, nil, true, MediaDescriptor(audioTrackCount: 1, isHDR: true, isInCloud: true)),
+            vid("demo-v3", -172_800, 68, nil, true, MediaDescriptor(isEdited: true, audioTrackCount: 2, isHDR: true, isInCloud: true)),
+            vid("demo-v4", -259_200, 48, nil, true, MediaDescriptor(isCinematic: true, audioTrackCount: 1, isHDR: true, isInCloud: true)),
+            vid("demo-v5", -345_600, 34, nil, false, MediaDescriptor(isSlowMotion: true, audioTrackCount: 1, isInCloud: true)),
+            vid("demo-v6", -432_000, 22, nil, true, MediaDescriptor(isSpatialVideo: true, audioTrackCount: 1, isHDR: true, isInCloud: true))
         ]
-        let p1 = pic("demo-p1", "2026-12", 0, 12_400_000, false)
-        let p2 = pic("demo-p2", "2026-12", -40, 11_800_000, false)
-        let p3 = pic("demo-p3", "2026-11", -2_592_000, 3_900_000, true)
-        let p4 = pic("demo-p4", "2026-10", -5_184_000, 8_200_000, false, true)
-        let photos = [p1, p2, p3, p4]
-        let groups = [SimilarPhotoGroup(keeperID: p1.id, duplicateIDs: [p2.id], items: [p1, p2])]
+        let p1 = pic("demo-p1", 0, 3_900_000, true)
+        let p2 = pic("demo-p2", -40, 12_400_000, false)
+        let p3 = pic("demo-p3", -80, 11_800_000, false)
+        let p4 = pic("demo-p4", -2_592_000, 6_400_000, true)
+        let p5 = pic("demo-p5", -5_184_000, 8_200_000, false, true)
+        let photos = [p1, p2, p3, p4, p5]
+        let groups = [SimilarPhotoGroup(keeperID: p2.id, duplicateIDs: [p3.id], items: [p2, p3])]
         let ledger = SavingsLedger(pendingBytes: 1_840_000_000, confirmedBytes: 4_320_000_000)
         let tab: Int
         let sheet: ActiveSheet?
@@ -549,16 +557,15 @@ enum DemoFixtures {
             sheet = .preview(originalURL: nil, savedURL: nil, originalBytes: 842_000_000, outputBytes: 118_400_000, kind: .video, label: "Coastal Trail 4K HDR", wasHDRPreserved: true, outputIsHDR: true, outputHDRTransfer: "HLG", expectedHDR: true, sourceHDRTransfer: "HLG", isDemoSample: true, receipt: nil)
         case "trust": tab = 2; sheet = nil
         case "triage": tab = 1; sheet = nil
-        case "verified": tab = 0; sheet = makeVerifiedSheet(captionOSAvailable: captionOSAvailable)
+        case "verified": tab = 0; sheet = makeVerifiedSheet(captionOSAvailable: captionOSAvailable, date: base)
         default: tab = 0; sheet = nil
         }
         return Snapshot(videos: videos, photos: photos, similarGroups: groups, ledger: ledger, activeTab: tab, photosSegment: .triage, activeSheet: sheet)
     }
 
-    static func makeVerifiedSheet(captionOSAvailable: Bool) -> ActiveSheet? {
-        let date = Date(timeIntervalSince1970: 1_766_500_000)
+    static func makeVerifiedSheet(captionOSAvailable: Bool, date: Date = Date(timeIntervalSince1970: 1_798_046_760)) -> ActiveSheet? {
         let coord = Coordinate2D(latitude: 37.7749, longitude: -122.4194)
-        let src = SourceMediaDescriptor(assetID: "demo-v1", kind: .video, originalBytes: 842_000_000, durationSeconds: 142, videoTrackCount: 1, audioTrackCount: 1, creationDate: date, location: coord, caption: nil, pixelWidth: 3840, pixelHeight: 2160, sourceRevisionFingerprint: "demo-fp-v1", isFavorite: true, userAlbumIDs: [], isHDR: true, hdrTransferFunction: "HLG")
+        let src = SourceMediaDescriptor(assetID: "demo-v1", kind: .video, originalBytes: 842_000_000, durationSeconds: 142, videoTrackCount: 1, audioTrackCount: 1, creationDate: date, location: coord, caption: nil, pixelWidth: 3840, pixelHeight: 2160, sourceRevisionFingerprint: "demo-fp-v1", isFavorite: true, userAlbumIDs: ["demo-album-trips"], isHDR: true, hdrTransferFunction: "HLG")
         let saved = SavedAssetDescriptor(assetID: "demo-v1-out", existsLocally: true, isPlayableOrDecodable: true, outputBytes: 118_400_000, durationSeconds: 142, videoTrackCount: 1, playableAudioTrackCount: 1, creationDate: date, location: coord, caption: nil, favoriteMatched: true, albumsMatched: true, hdrTransferFunction: "HLG")
         guard case let .passed(receipt) = PostSaveVerifier.verify(source: src, saved: saved, expectation: EncodeExpectation(preserveGPS: true, verifyCaption: captionOSAvailable)) else { return nil }
         return .verification(receipt: receipt, inspection: SavedAssetInspection(descriptor: saved, favoriteMatched: true, albumsMatched: true, colorPreserved: true, outputIsHDR: true, sourceRevisionFingerprint: "demo-saved-fp-v1", hdrTransferFunction: "HLG", pixelWidth: 1920, pixelHeight: 1080), capturedGeneration: 0)

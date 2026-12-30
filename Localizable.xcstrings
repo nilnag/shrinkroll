@@ -259,6 +259,9 @@
     "Verification Failed": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Verification Failed" } } }
     },
+    "Verify Copy": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Verify Copy" } } }
+    },
     "Videos": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Videos" } } }
     },

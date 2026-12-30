@@ -38,7 +38,7 @@ bash archive-testflight.sh TEAM_ID com.example.shrinkroll 1
 
 ## License & Contributor Grant
 
-Source code is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [`LICENSE`](LICENSE). Branding assets in `site/`, `Assets.xcassets/AppIcon.appiconset/`, `docs/art/`, `docs/screenshots/`, and `scripts/generate_art.py` are excluded from AGPL-3.0, licensed under **CC BY-NC-ND 4.0** (see each folder's `LICENSE`), and all trademark rights in **Nil Nag** and **Shrinkroll** names and logos are separately reserved. Official App Store releases are distributed by **Nil Nag** under Apple's Standard EULA (and official Google Play releases under our store terms).
+Source code is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see [`LICENSE`](LICENSE). Branding assets in `site/`, `Assets.xcassets/AppIcon.appiconset/`, `docs/art/`, `docs/screenshots/`, and `scripts/generate_art.py` are excluded from AGPL-3.0, licensed under **CC BY-NC-ND 4.0** (see each folder's `LICENSE`, and [`docs/art/LICENSE`](docs/art/LICENSE) for `scripts/generate_art.py`), and all trademark rights in **Nil Nag** and **Shrinkroll** names and logos are separately reserved. Official App Store releases are distributed by **Nil Nag** under Apple's Standard EULA (and official Google Play releases under our store terms).
 
 By submitting a pull request or patch to this repository, you certify that you have the right to submit the work and you grant **Nil Nag** a perpetual, worldwide, non-exclusive, royalty-free copyright license to use, modify, sublicense, and distribute your contribution under GNU AGPL-3.0 and in official store releases distributed under Apple's Standard EULA and Google Play terms.
 

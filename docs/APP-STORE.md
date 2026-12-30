@@ -51,21 +51,21 @@ Shrinkroll is built for people who want a calm, honest tool to shrink big video 
 - If a long clip cannot fit inside a strict size cap, Shrinkroll tells you upfront and lets you trim the clip or choose a larger preset. Trimmed saves default to keeping both copies so you never lose cut footage by accident.
 
 ### Clear Old Screenshots & Similar Shots Safely
-- Review old screenshots month by month using swipe gestures or single-tap Keep and Queue buttons built for VoiceOver and one-handed use.
-- Group near-duplicate photos on-device using Apple Vision feature prints, keeping the sharpest high-resolution shot by default.
+- Review old screenshots month by month using swipe gestures or single-tap Keep and Queue buttons built for screen reader support and one-handed use.
+- Group near-duplicate photos using on-device image matching, keeping the sharpest high-resolution shot by default.
 - Strip or preserve GPS location metadata with a single toggle before saving compressed copies.
 
 ### Verifies Every Saved Copy Before Touching Originals
 - Shrinkroll saves the compressed file to your Photos library, re-fetches the saved item, and checks playability, file size, duration, audio tracks, and metadata before offering to move the original.
 - Originals move only to the 30-day Recently Deleted album—never permanently erased.
 - Preserves creation date, GPS location (when enabled), favorites, and user-created album membership, and discloses honestly what the system cannot carry over.
-- Skips delicate formats automatically (Slow-Motion, Cinematic, Spatial video, Live Photos, Burst stacks, and Hidden items) with clear badges so nothing gets flattened silently.
+- Skips delicate formats automatically (Slow-Motion, Cinematic, Spatial video, motion-paired photos, Burst stacks, and Hidden items) with clear badges so nothing gets flattened silently.
 - Warns clearly before encoding edited media, paired RAW+JPEG originals, or multi-track audio clips.
 
 ### Private & Open Source by Design
 - 100% on-device processing with zero developer servers and zero third-party SDKs.
 - Cloud-stored items stay clearly badged and never download silently—you tap first, with an extra confirmation before using cellular data.
-- Full application source code is published on GitHub under GNU AGPL-3.0 so anyone can inspect how their library is handled.
+- Full application source code is published in a public open-source repository under GNU AGPL-3.0 so anyone can inspect how their library is handled.
 
 ## 5-Frame Screenshot Storyboard & Asset Matrix
 
