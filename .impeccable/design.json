@@ -1,0 +1,668 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-30T21:40:00Z",
+  "title": "Design System: Shrinkroll",
+  "extensions": {
+    "colorMeta": {
+      "terracotta-light": {
+        "role": "primary",
+        "displayName": "Fired Terracotta (Light)",
+        "canonical": "#8C3B08",
+        "tonalRamp": [
+          "#2E1202",
+          "#522104",
+          "#6B2800",
+          "#8C3B08",
+          "#B55518",
+          "#D97B3E",
+          "#F09A4F",
+          "#FAE6D6"
+        ]
+      },
+      "terracotta-hc-light": {
+        "role": "primary",
+        "displayName": "Fired Terracotta (Increase Contrast Light)",
+        "canonical": "#6B2800",
+        "tonalRamp": [
+          "#240D00",
+          "#471A00",
+          "#6B2800",
+          "#8C3B08",
+          "#B55518",
+          "#D97B3E",
+          "#F0B28B",
+          "#FCE8DC"
+        ]
+      },
+      "terracotta-dark": {
+        "role": "primary",
+        "displayName": "Fired Terracotta (Dark)",
+        "canonical": "#F09A4F",
+        "tonalRamp": [
+          "#301A07",
+          "#59300D",
+          "#8C3B08",
+          "#B85A19",
+          "#D97B3E",
+          "#F09A4F",
+          "#FFB878",
+          "#FCECDD"
+        ]
+      },
+      "terracotta-hc-dark": {
+        "role": "primary",
+        "displayName": "Fired Terracotta (Increase Contrast Dark)",
+        "canonical": "#FFB878",
+        "tonalRamp": [
+          "#331D08",
+          "#5E3610",
+          "#8C521B",
+          "#BC712B",
+          "#E39349",
+          "#F09A4F",
+          "#FFB878",
+          "#FFF1E3"
+        ]
+      },
+      "jade-light": {
+        "role": "secondary",
+        "displayName": "Onyina Jade (Light)",
+        "canonical": "#0D5E43",
+        "tonalRamp": [
+          "#05261A",
+          "#064A33",
+          "#0D5E43",
+          "#187D5B",
+          "#2B9F78",
+          "#53CFA0",
+          "#95E5C6",
+          "#E2F8EF"
+        ]
+      },
+      "jade-hc-light": {
+        "role": "secondary",
+        "displayName": "Onyina Jade (Increase Contrast Light)",
+        "canonical": "#064A33",
+        "tonalRamp": [
+          "#032418",
+          "#064A33",
+          "#0D5E43",
+          "#198A64",
+          "#2EAD82",
+          "#59CFA7",
+          "#9BE6CC",
+          "#E4F9F1"
+        ]
+      },
+      "jade-dark": {
+        "role": "secondary",
+        "displayName": "Onyina Jade (Dark)",
+        "canonical": "#53CFA0",
+        "tonalRamp": [
+          "#06291C",
+          "#0B4A34",
+          "#0D5E43",
+          "#1F946B",
+          "#35B386",
+          "#53CFA0",
+          "#70F0BE",
+          "#E3F8F0"
+        ]
+      },
+      "jade-hc-dark": {
+        "role": "secondary",
+        "displayName": "Onyina Jade (Increase Contrast Dark)",
+        "canonical": "#70F0BE",
+        "tonalRamp": [
+          "#06291B",
+          "#0C4D33",
+          "#15734E",
+          "#239C6D",
+          "#3EC48F",
+          "#53CFA0",
+          "#70F0BE",
+          "#E8FCF4"
+        ]
+      },
+      "kiln-gold-light": {
+        "role": "tertiary",
+        "displayName": "Kiln Gold Caution (Light)",
+        "canonical": "#754300",
+        "tonalRamp": [
+          "#291700",
+          "#4D2B00",
+          "#593100",
+          "#754300",
+          "#9C5D0A",
+          "#C47D22",
+          "#F0BC54",
+          "#FBF0DE"
+        ]
+      },
+      "kiln-gold-hc-light": {
+        "role": "tertiary",
+        "displayName": "Kiln Gold Caution (Increase Contrast Light)",
+        "canonical": "#593100",
+        "tonalRamp": [
+          "#241300",
+          "#422400",
+          "#593100",
+          "#754300",
+          "#AC6916",
+          "#D18F3D",
+          "#ECC188",
+          "#FAF0DF"
+        ]
+      },
+      "kiln-gold-dark": {
+        "role": "tertiary",
+        "displayName": "Kiln Gold Caution (Dark)",
+        "canonical": "#F0BC54",
+        "tonalRamp": [
+          "#2E2005",
+          "#573D0A",
+          "#754300",
+          "#B07F1E",
+          "#D49E35",
+          "#F0BC54",
+          "#FFD275",
+          "#FDF3DD"
+        ]
+      },
+      "kiln-gold-hc-dark": {
+        "role": "tertiary",
+        "displayName": "Kiln Gold Caution (Increase Contrast Dark)",
+        "canonical": "#FFD275",
+        "tonalRamp": [
+          "#302205",
+          "#59400B",
+          "#876113",
+          "#B88621",
+          "#E0AA3E",
+          "#F0BC54",
+          "#FFD275",
+          "#FFF6E3"
+        ]
+      },
+      "ember-crimson-light": {
+        "role": "tertiary",
+        "displayName": "Ember Crimson Danger (Light)",
+        "canonical": "#9C1E19",
+        "tonalRamp": [
+          "#330806",
+          "#5C100D",
+          "#7A100C",
+          "#9C1E19",
+          "#C23B35",
+          "#E26761",
+          "#FF857D",
+          "#FCE5E4"
+        ]
+      },
+      "ember-crimson-hc-light": {
+        "role": "tertiary",
+        "displayName": "Ember Crimson Danger (Increase Contrast Light)",
+        "canonical": "#7A100C",
+        "tonalRamp": [
+          "#2E0604",
+          "#540B08",
+          "#7A100C",
+          "#9C1E19",
+          "#C9433E",
+          "#E5706B",
+          "#F3AAA7",
+          "#FCE7E6"
+        ]
+      },
+      "ember-crimson-dark": {
+        "role": "tertiary",
+        "displayName": "Ember Crimson Danger (Dark)",
+        "canonical": "#FF857D",
+        "tonalRamp": [
+          "#360D0A",
+          "#631814",
+          "#9C1E19",
+          "#BF3B34",
+          "#E35D56",
+          "#FF857D",
+          "#FFA6A1",
+          "#FFE8E6"
+        ]
+      },
+      "ember-crimson-hc-dark": {
+        "role": "tertiary",
+        "displayName": "Ember Crimson Danger (Increase Contrast Dark)",
+        "canonical": "#FFA6A1",
+        "tonalRamp": [
+          "#360E0C",
+          "#631B17",
+          "#912B25",
+          "#C2423B",
+          "#E86B64",
+          "#FF857D",
+          "#FFA6A1",
+          "#FFEDEC"
+        ]
+      },
+      "muted-umber-light": {
+        "role": "neutral",
+        "displayName": "Supporting Muted Umber (Light)",
+        "canonical": "#544840",
+        "tonalRamp": [
+          "#1E1916",
+          "#3A302A",
+          "#544840",
+          "#716258",
+          "#918075",
+          "#B5AAA0",
+          "#D5C9C1",
+          "#F3EEEA"
+        ]
+      },
+      "muted-umber-hc-light": {
+        "role": "neutral",
+        "displayName": "Supporting Muted Umber (Increase Contrast Light)",
+        "canonical": "#3A302A",
+        "tonalRamp": [
+          "#1B1613",
+          "#3A302A",
+          "#544840",
+          "#766459",
+          "#978478",
+          "#B9A89E",
+          "#DAD0C9",
+          "#F4F0ED"
+        ]
+      },
+      "muted-ash-dark": {
+        "role": "neutral",
+        "displayName": "Supporting Muted Ash (Dark)",
+        "canonical": "#B5AAA0",
+        "tonalRamp": [
+          "#221E1B",
+          "#3B3530",
+          "#585049",
+          "#786E65",
+          "#988D83",
+          "#B5AAA0",
+          "#D8CFC7",
+          "#F2EFEA"
+        ]
+      },
+      "muted-ash-hc-dark": {
+        "role": "neutral",
+        "displayName": "Supporting Muted Ash (Increase Contrast Dark)",
+        "canonical": "#D8CFC7",
+        "tonalRamp": [
+          "#231F1C",
+          "#3E3833",
+          "#5C534C",
+          "#7D7268",
+          "#A09489",
+          "#B5AAA0",
+          "#D8CFC7",
+          "#F4F1EE"
+        ]
+      },
+      "pure-white-label": {
+        "role": "neutral",
+        "displayName": "Filled CTA White Label",
+        "canonical": "#FFFFFF",
+        "tonalRamp": [
+          "#242220",
+          "#423E3B",
+          "#635E5A",
+          "#87817C",
+          "#ADA7A1",
+          "#D2CEC9",
+          "#ECE9E6",
+          "#FFFFFF"
+        ]
+      },
+      "ios-grouped-light": {
+        "role": "neutral",
+        "displayName": "iOS System Grouped Background (Light)",
+        "canonical": "#F2F2F7",
+        "tonalRamp": [
+          "#1C1C1E",
+          "#3A3A3C",
+          "#636366",
+          "#8E8E93",
+          "#AEAEB2",
+          "#C7C7CC",
+          "#E5E5EA",
+          "#F2F2F7"
+        ]
+      },
+      "ios-card-light": {
+        "role": "neutral",
+        "displayName": "iOS Secondary Grouped Card (Light)",
+        "canonical": "#FFFFFF",
+        "tonalRamp": [
+          "#1C1C1E",
+          "#3A3A3C",
+          "#636366",
+          "#8E8E93",
+          "#C7C7CC",
+          "#E5E5EA",
+          "#F2F2F7",
+          "#FFFFFF"
+        ]
+      },
+      "ios-grouped-dark": {
+        "role": "neutral",
+        "displayName": "iOS System Grouped Background (Dark)",
+        "canonical": "#000000",
+        "tonalRamp": [
+          "#000000",
+          "#1C1C1E",
+          "#2C2C2E",
+          "#3A3A3C",
+          "#636366",
+          "#8E8E93",
+          "#C7C7CC",
+          "#F2F2F7"
+        ]
+      },
+      "ios-card-dark": {
+        "role": "neutral",
+        "displayName": "iOS Secondary Grouped Card (Dark)",
+        "canonical": "#1C1C1E",
+        "tonalRamp": [
+          "#000000",
+          "#1C1C1E",
+          "#2C2C2E",
+          "#3A3A3C",
+          "#636366",
+          "#8E8E93",
+          "#C7C7CC",
+          "#F2F2F7"
+        ]
+      },
+      "web-buff-ground": {
+        "role": "neutral",
+        "displayName": "Project Pages Warm Buff Slip Ground",
+        "canonical": "#F3EAE0",
+        "tonalRamp": [
+          "#261F19",
+          "#42362C",
+          "#635243",
+          "#87715D",
+          "#AD957F",
+          "#D1BFA9",
+          "#E8DDD0",
+          "#F3EAE0"
+        ]
+      },
+      "web-buff-slab": {
+        "role": "neutral",
+        "displayName": "Project Pages Raised Clay Slab",
+        "canonical": "#E8DDD0",
+        "tonalRamp": [
+          "#241D17",
+          "#3F3329",
+          "#5E4D3E",
+          "#826C58",
+          "#A78F78",
+          "#CBB8A2",
+          "#E8DDD0",
+          "#F7F0E8"
+        ]
+      },
+      "web-buff-well": {
+        "role": "neutral",
+        "displayName": "Project Pages Debossed Kiln Well",
+        "canonical": "#DDD0C0",
+        "tonalRamp": [
+          "#221B15",
+          "#3C3026",
+          "#5A493A",
+          "#7C6652",
+          "#A18870",
+          "#C3AF98",
+          "#DDD0C0",
+          "#F4ECE2"
+        ]
+      },
+      "web-clay-border": {
+        "role": "neutral",
+        "displayName": "Project Pages Trimmed Clay Hairline",
+        "canonical": "#CBBBA8",
+        "tonalRamp": [
+          "#211A14",
+          "#3A2E24",
+          "#574637",
+          "#78624E",
+          "#9C836B",
+          "#B7A28C",
+          "#CBBBA8",
+          "#EFE6DC"
+        ]
+      },
+      "web-charred-ink": {
+        "role": "neutral",
+        "displayName": "Charred-Earth Primary Ink",
+        "canonical": "#1B1512",
+        "tonalRamp": [
+          "#1B1512",
+          "#312722",
+          "#4B3D36",
+          "#68564D",
+          "#887368",
+          "#AC988D",
+          "#D1C2B9",
+          "#F2ECE7"
+        ]
+      },
+      "web-blackware-ground": {
+        "role": "neutral",
+        "displayName": "Project Pages Smoke-Fired Blackware Ground",
+        "canonical": "#171412",
+        "tonalRamp": [
+          "#171412",
+          "#26211D",
+          "#3B332D",
+          "#544941",
+          "#73655B",
+          "#998A7E",
+          "#C4B7AC",
+          "#EFE9E3"
+        ]
+      },
+      "web-blackware-slab": {
+        "role": "neutral",
+        "displayName": "Project Pages Smoke-Fired Blackware Slab",
+        "canonical": "#221D19",
+        "tonalRamp": [
+          "#151210",
+          "#221D19",
+          "#38302A",
+          "#52463E",
+          "#706156",
+          "#968579",
+          "#C1B3A8",
+          "#EEE7E1"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "large-title": {
+        "displayName": "Navigation Large Title",
+        "purpose": "Top-level native iOS/iPadOS tab titles collapsing to inline on scroll."
+      },
+      "title": {
+        "displayName": "Sheet & Modal Title",
+        "purpose": "Focused task sheet headers (Verify Copy, Trim to Fit Cap, Compare)."
+      },
+      "headline": {
+        "displayName": "Section Headline",
+        "purpose": "Primary list and grid section headings."
+      },
+      "body": {
+        "displayName": "Body Copy",
+        "purpose": "Onboarding explanations and plain-language disclosures."
+      },
+      "subheadline": {
+        "displayName": "Tabular Control & Metric Subheadline",
+        "purpose": "44pt CTA labels, video/photo titles, and aligned byte savings."
+      },
+      "footnote": {
+        "displayName": "Supporting Footnote",
+        "purpose": "Calm helper explanations in ShrinkrollPalette.mutedText."
+      },
+      "caption-badge": {
+        "displayName": "Status Badge Caption",
+        "purpose": "Multi-modal StatusBadgePill labels (Location removed, Keeper, HDR)."
+      },
+      "diagnostic-mono": {
+        "displayName": "Level 3 Diagnostic Monospace",
+        "purpose": "Expandable Technical Details failure codes scrubbed of private filenames."
+      }
+    },
+    "shadows": [
+      {
+        "name": "native-ios-hairline",
+        "value": "0 0 0 1px rgba(60, 60, 67, 0.20)",
+        "purpose": "Flat native iOS/iPadOS card perimeter hairline (0.55 alpha under Increase Contrast; zero drop shadow)."
+      },
+      {
+        "name": "web-slab-light",
+        "value": "inset 0 1px 0 rgba(255, 250, 242, 0.78), 0 2px 5px rgba(27, 21, 18, 0.08), 0 8px 18px -6px rgba(42, 28, 18, 0.14)",
+        "purpose": "Project Pages Plane +1 raised clay slab under 135-degree top-left studio light."
+      },
+      {
+        "name": "web-kiln-well-light",
+        "value": "inset 1px 1px 2px rgba(42, 28, 18, 0.20), 0 1px 0 rgba(255, 250, 242, 0.68)",
+        "purpose": "Project Pages Plane -1 debossed proof callout and status badge."
+      }
+    ],
+    "motion": [
+      {
+        "name": "native-preset-selection",
+        "value": "180ms ease-in-out",
+        "purpose": "Preset and intent transition in SwiftUI (disabled automatically when accessibilityReduceMotion is true)."
+      },
+      {
+        "name": "web-control-ease",
+        "value": "180ms cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "Project Pages button hover transition (disabled under prefers-reduced-motion: reduce)."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "compact-iphone",
+        "value": "390px"
+      },
+      {
+        "name": "web-mobile",
+        "value": "640px"
+      },
+      {
+        "name": "ipad-regular-grid",
+        "value": "768px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Fired Terracotta CTA Button",
+      "kind": "button",
+      "refersTo": "button-terracotta",
+      "description": "Primary 44pt native action button (Share 10 MB Copy, Compress with Balanced 1080p) using Fired Terracotta and explicit #FFFFFF ink.",
+      "html": "<button class=\"ds-btn-terracotta\" type=\"button\"><svg viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" aria-hidden=\"true\"><path d=\"M8 10.5V2.5M8 2.5L4.8 5.7M8 2.5L11.2 5.7M3 10.5V12.5C3 13.05 3.45 13.5 4 13.5H12C12.55 13.5 13 13.05 13 12.5V10.5\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg><span>Share Chat 10 MB Copy</span></button>",
+      "css": ".ds-btn-terracotta { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 10px 18px; border-radius: 12px; border: 1px solid #8C3B08; background-color: #8C3B08; color: #FFFFFF; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; font-size: 0.9375rem; font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; transition: background-color 160ms ease-in-out; } .ds-btn-terracotta:hover { background-color: #6B2800; border-color: #6B2800; } .ds-btn-terracotta:active { opacity: 0.9; } .ds-btn-terracotta:focus-visible { outline: 2.5px solid #8C3B08; outline-offset: 3px; }"
+    },
+    {
+      "name": "Verified Onyina Jade Safe Decision Button",
+      "kind": "button",
+      "refersTo": "button-jade",
+      "description": "Primary safe post-save verification decision button (Keep Both (Recommended)) in Onyina Jade with #FFFFFF label ink.",
+      "html": "<button class=\"ds-btn-jade\" type=\"button\">Keep Both (Recommended)</button>",
+      "css": ".ds-btn-jade { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 10px 18px; border-radius: 12px; border: 1px solid #0D5E43; background-color: #0D5E43; color: #FFFFFF; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; font-size: 0.9375rem; font-weight: 600; cursor: pointer; transition: background-color 160ms ease-in-out; } .ds-btn-jade:hover { background-color: #064A33; border-color: #064A33; } .ds-btn-jade:active { opacity: 0.9; } .ds-btn-jade:focus-visible { outline: 2.5px solid #0D5E43; outline-offset: 3px; }"
+    },
+    {
+      "name": "Destructive Ember Crimson Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Destructive action button for Delete Defective Copy and confirmed Recently Deleted moves.",
+      "html": "<button class=\"ds-btn-danger\" type=\"button\">Delete Defective Copy</button>",
+      "css": ".ds-btn-danger { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 10px 18px; border-radius: 12px; border: 1px solid #9C1E19; background-color: #9C1E19; color: #FFFFFF; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; font-size: 0.9375rem; font-weight: 600; cursor: pointer; transition: background-color 160ms ease-in-out; } .ds-btn-danger:hover { background-color: #7A100C; border-color: #7A100C; } .ds-btn-danger:active { opacity: 0.9; } .ds-btn-danger:focus-visible { outline: 2.5px solid #9C1E19; outline-offset: 3px; }"
+    },
+    {
+      "name": "Verified Location Status Pill",
+      "kind": "chip",
+      "refersTo": "status-pill-jade",
+      "description": "Multi-modal Onyina Jade badge confirming default GPS stripping on external Share Copy exports.",
+      "html": "<span class=\"ds-pill-jade\"><svg viewBox=\"0 0 14 14\" width=\"12\" height=\"12\" fill=\"none\" aria-hidden=\"true\"><path d=\"M2 2L12 12M7 1.8C9.3 1.8 11.2 3.6 11.2 5.9C11.2 6.8 10.8 7.8 10.1 8.8M4.2 4.3C3.3 5.5 3.6 7.3 5.2 9.3L7 11.5L8.3 9.9\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg><span>Location removed</span></span>",
+      "css": ".ds-pill-jade { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; background-color: rgba(13, 94, 67, 0.14); border: 1px solid rgba(13, 94, 67, 0.38); color: #0D5E43; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; font-size: 0.75rem; font-weight: 600; font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Ready to Share Recovery Card",
+      "kind": "card",
+      "refersTo": "media-card",
+      "description": "Inline Share Copy card retaining a verified temporary export for 1-tap Share Again or immediate temp-file purge.",
+      "html": "<section class=\"ds-ready-card\" aria-label=\"Ready to share\"><div class=\"ds-ready-top\"><span class=\"ds-ready-title\"><svg viewBox=\"0 0 16 16\" width=\"16\" height=\"16\" fill=\"none\" aria-hidden=\"true\"><path d=\"M3.5 8.3L6.6 11.4L12.6 5.2\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>Ready to share</span><span class=\"ds-ready-loc\">Location removed</span></div><p class=\"ds-ready-meta\">Dec 23, 2026, 5:26 PM &bull; 8.4 MB (Chat 10 MB)</p><p class=\"ds-ready-note\">Original untouched in Photos. Temporary copy is verified playable and cap-compliant.</p><div class=\"ds-ready-actions\"><button class=\"ds-ready-share\" type=\"button\">Share Again</button><button class=\"ds-ready-done\" type=\"button\">Done (Discard Temp Copy)</button></div></section>",
+      "css": ".ds-ready-card { max-width: 440px; padding: 14px; border-radius: 14px; background-color: #FFFFFF; border: 1.5px solid rgba(13, 94, 67, 0.42); font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; color: #1B1512; } .ds-ready-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; } .ds-ready-title { display: inline-flex; align-items: center; gap: 6px; font-size: 0.9375rem; font-weight: 600; color: #0D5E43; } .ds-ready-loc { padding: 3px 8px; border-radius: 999px; background: rgba(13, 94, 67, 0.14); border: 1px solid rgba(13, 94, 67, 0.38); color: #0D5E43; font-size: 0.75rem; font-weight: 600; } .ds-ready-meta { margin: 0 0 4px; font-size: 0.8125rem; font-weight: 500; font-variant-numeric: tabular-nums; } .ds-ready-note { margin: 0 0 10px; font-size: 0.75rem; color: #544840; line-height: 1.4; } .ds-ready-actions { display: flex; gap: 8px; } .ds-ready-share, .ds-ready-done { flex: 1; min-height: 44px; border-radius: 10px; font-size: 0.8125rem; font-weight: 600; cursor: pointer; } .ds-ready-share { background: #8C3B08; color: #FFFFFF; border: 1px solid #8C3B08; } .ds-ready-share:hover { background: #6B2800; } .ds-ready-share:active { opacity: 0.9; } .ds-ready-done { background: rgba(84, 72, 64, 0.08); color: #544840; border: 1px solid rgba(84, 72, 64, 0.28); } .ds-ready-done:hover { background: rgba(84, 72, 64, 0.15); } .ds-ready-done:active { opacity: 0.9; } .ds-ready-share:focus-visible, .ds-ready-done:focus-visible { outline: 2.5px solid #8C3B08; outline-offset: 2px; }"
+    },
+    {
+      "name": "Similar Photo Group Keeper Override Card",
+      "kind": "custom",
+      "refersTo": "media-card",
+      "description": "Near-duplicate photo cluster card pairing an Onyina Jade Keeper badge with 44x44pt Keep This One override buttons.",
+      "html": "<div class=\"ds-sim-card\"><div class=\"ds-sim-head\"><span class=\"ds-sim-badge\">Keeper</span><span class=\"ds-sim-stat\">1 similar &bull; ~11.8 MB</span></div><div class=\"ds-sim-row\"><div class=\"ds-sim-item\"><div class=\"ds-sim-thumb ds-sim-keeper\">12.4 MB</div><span class=\"ds-sim-active\">Keeper</span></div><div class=\"ds-sim-item\"><div class=\"ds-sim-thumb\">11.8 MB</div><button class=\"ds-sim-btn\" type=\"button\">Keep This One</button></div></div></div>",
+      "css": ".ds-sim-card { max-width: 360px; padding: 12px; border-radius: 14px; background: #FFFFFF; border: 1px solid rgba(60, 60, 67, 0.2); font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif; color: #1B1512; } .ds-sim-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; } .ds-sim-badge { padding: 3px 8px; border-radius: 999px; background: rgba(13, 94, 67, 0.14); border: 1px solid rgba(13, 94, 67, 0.38); color: #0D5E43; font-size: 0.75rem; font-weight: 600; } .ds-sim-stat { font-size: 0.8125rem; color: #544840; font-variant-numeric: tabular-nums; } .ds-sim-row { display: flex; gap: 12px; } .ds-sim-item { display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 116px; } .ds-sim-thumb { width: 88px; height: 88px; border-radius: 10px; background: rgba(140, 59, 8, 0.1); border: 1px solid rgba(60, 60, 67, 0.2); display: flex; align-items: center; justify-content: center; font-size: 0.75rem; font-weight: 600; color: #544840; font-variant-numeric: tabular-nums; } .ds-sim-keeper { border: 2px solid #0D5E43; background: rgba(13, 94, 67, 0.1); color: #0D5E43; } .ds-sim-active { display: inline-flex; align-items: center; min-height: 44px; font-size: 0.75rem; font-weight: 600; color: #0D5E43; } .ds-sim-btn { min-width: 44px; min-height: 44px; padding: 6px 10px; border-radius: 10px; background: rgba(140, 59, 8, 0.08); border: 1px solid rgba(140, 59, 8, 0.32); color: #8C3B08; font-size: 0.75rem; font-weight: 600; cursor: pointer; } .ds-sim-btn:hover { background: rgba(140, 59, 8, 0.16); } .ds-sim-btn:active { opacity: 0.9; } .ds-sim-btn:focus-visible { outline: 2.5px solid #8C3B08; outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Dual-Firing Clay — Native Precision & Kiln-Verified Proof",
+    "overview": "Shrinkroll belongs to Nil Nag's endorsed studio world (*Anansi's Shattered Pot — Dual-Firing Clay*) while respecting the strict operating grammar of iOS 17+ and iPadOS 17+. When an iPhone or iPad user hits a strict `10 MB` chat upload wall or an `\"iPhone Storage Almost Full\"` warning, they do not want decorative web textures inside a camera-roll utility. They want unmistakable native Apple controls, calm plain-language disclosures, and unforgeable proof that their original memories are safe before anything moves to `Recently Deleted`.\n\nInside the native app (`Operate` mode), web clay grain, CSS bevel shadows, and `.woff2` fonts stay completely out. Shrinkroll anchors itself on pure Apple semantic surfaces (`systemGroupedBackground`, `secondarySystemGroupedBackground`), system `Material` bars, `SF Pro` Dynamic Type up to `AX5`, and baseline-aligned `SF Symbols`. Nil Nag's Take C earthenware identity enters through the exact layer Apple leaves open to brand character: a 4-way `(light, lightHigh, dark, darkHigh)` token bridge led by **Fired Terracotta** as the app's single interactive signature tint, **Onyina Jade** for verified receipts and privacy-safe `Location removed` proofs, **Kiln Gold** for pending and caution notices, and **Ember Crimson** for destructive or failed states.\n\nAcross Shrinkroll's companion zero-JavaScript static Project Pages (`site/`), icons (`Assets.xcassets/AppIcon.appiconset/`), and repository banners (`docs/art/`), the full Dual-Firing Clay material system takes center stage: two embossed Fired Terracotta compression slabs step inward along a `135°` kiln diagonal around a verified Onyina Jade corner notch on Warm Sun-Baked Buff Slip (`#F3EAE0` / `#EFE5D8`) in Light Mode and Smoke-Fired Blackware (`#171412`) in Dark Mode, enforcing zero CSS `url(` calls and zero third-party network requests.",
+    "keyCharacteristics": [
+      "Native iOS/iPadOS HIG architecture (`TabView`, `NavigationStack`, `.insetGrouped` lists, system sheets, and `UIActivityViewController`) with zero web-ported card chrome or custom navigation gestures.",
+      "Four-way `(light, lightHigh, dark, darkHigh)` `ShrinkrollPalette` semantic bridge achieving WCAG AA (`>= 4.63:1` across tinted pills and `>= 5.91:1` on plain surfaces) in standard appearances and WCAG AAA (`>= 7.45:1` for body, heading, and badge text on plain semantic surfaces, `>= 10.32:1` on filled CTA buttons; custom translucent pill/banner washes clear to `0%` fill with `1.5pt` borders) under Increase Contrast.",
+      "Unmistakable visual and structural separation between non-destructive **Share Copy** (`Chat 10 MB` / `Email 25 MB`, `Location removed` by default, zero Photos library mutation) and **Save & Free Space** (verified `PHAsset` replacement before optional 30-day `Recently Deleted` cleanup).",
+      "Adaptive iPadOS 17+ regular-width two-column media grids and side-by-side comparison panes that collapse cleanly to vertical stacks in compact width and Accessibility Dynamic Type sizes (`AX1`–`AX5`).",
+      "Stepped Terracotta Compression Slabs app icon and zero-JavaScript static Project Pages (`site/styles.css`) unified under Nil Nag's Dual-Firing Clay tokens with zero CSS `url(` calls."
+    ],
+    "rules": [
+      {
+        "name": "The Four-Way Native Contrast Rule",
+        "body": "Every `ShrinkrollPalette` accent token must resolve dynamically across all four UIKit trait combinations (`light`, `lightHigh`, `dark`, `darkHigh`), achieving `>= 4.5:1` WCAG AA contrast in standard Light and Dark appearances (including `9%`–`14%` translucent tinted containers) and `>= 7.0:1` WCAG AAA contrast for body, heading, and badge text on plain semantic surfaces under Increase Contrast—where custom pills, banners, and chips clear translucent washes (`0%` fill + `1.5pt` border), and filled button backgrounds (`terracottaButton`, `jadeButton`, `cautionButton`, `dangerButton`) pair dark mineral fills with explicit `#FFFFFF` label ink (`>= 7.65:1` standard, `>= 10.32:1` Increase Contrast).",
+        "section": "colors"
+      },
+      {
+        "name": "The Earned Onyina Jade Rule",
+        "body": "Onyina Jade (`jadeAccent` / `jadeButton`) is never used as decorative chrome or generic primary navigation tint; it appears only when Shrinkroll has deterministically verified an outcome (`PostSaveVerifier`, `\"Location removed\"`, `\"Ready to share\"`, `Confirmed` savings, or protected `Keeper` selection).",
+        "section": "colors"
+      },
+      {
+        "name": "The Decimal Tabular Byte Rule",
+        "body": "Every file size, upload cap, trim timestamp, and storage ledger total must format in base-10 SI decimal units (`1 MB = 1,000,000 bytes`) via `DecimalByteFormatter` with `.monospacedDigit()` enabled, never binary `MiB` or proportional digits.",
+        "section": "typography"
+      },
+      {
+        "name": "The Native Surface Purity Rule",
+        "body": "Web clay shadows, debossed CSS wells, and raster grain belong exclusively to `site/` and brand artwork; native SwiftUI screens must use UIKit semantic grouped backgrounds, system `Material` bars, and `1pt` separator hairlines so Shrinkroll feels 100% native on iOS and iPadOS.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do use `ShrinkrollPalette`'s 4-way `(light, lightHigh, dark, darkHigh)` tokens with explicit `#FFFFFF` labels on filled `*Button` styles—and clear custom translucent pill/banner washes under Increase Contrast—so body, heading, badge, and filled-button text on semantic surfaces exceeds `4.5:1` AA in standard modes and `7.0:1` AAA under Increase Contrast.",
+      "Do keep `Share Copy` (`Chat 10 MB` / `Email 25 MB`, `Location removed` default, zero Photos writes) visually and behaviorally distinct from `Save & Free Space`, and suppress `Switch to Balanced 1080p` inside `Share Copy` `.cannotFit` sheets.",
+      "Do pair every status color with an `SF Symbol` and explicit plain-language text (`\"Location removed\"`, `\"Pending\"`, `\"Keeper\"`, `\"Skipped in v1\"`), and format all byte counts in decimal `MB`/`GB` with `.monospacedDigit()`.",
+      "Do provide `44×44pt` button alternatives (`Queue`, `Undo`, `Keep`, `Keep This One`) for every swipe or cluster workflow and reflow multi-column layouts vertically at `AX1`–`AX5`.",
+      "Do scrub filesystem paths and private media filenames from expandable Level 3 `Technical Details` disclosures via `SafetyGuards.sanitizeDiagnosticText`."
+    ],
+    "donts": [
+      "Don't import web clay grain, CSS bevel shadows, or custom `.woff2` fonts into native iOS/iPadOS SwiftUI views, and never add `url(` calls, `@import`, or JavaScript to `site/styles.css`.",
+      "Don't offer `Move Original to Recently Deleted` without a valid `VerifiedSaveReceipt`, or allow trimmed-video original deletion without the Critical-tier second confirmation dialog.",
+      "Don't leave a newly chosen Similar-photo keeper queued for deletion when `Keep This One` is tapped—always unqueue the new keeper and reparent remaining queued duplicates.",
+      "Don't auto-restart background-interrupted encodes silently on foreground return; always surface explicit user-controlled `Resume` / `Retry` and `Cancel` actions.",
+      "Don't place `$0.99` currency prices or blocked third-party trademarks inside App Store metadata or screenshot frames (`docs/APP-STORE.md`)."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "2991a1d08b84f7726c092e654f83d968a563a9fc04191660699686a2fc0e808a"
+  }
+}

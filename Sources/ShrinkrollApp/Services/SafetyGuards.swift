@@ -36,6 +36,30 @@ public enum DefectiveCleanupGuardResult: Sendable, Equatable {
     case savedCopyMissing
 }
 
+public enum TrimmedDeleteApprovalGate: Sendable, Equatable {
+    case proceedWithDelete
+    case requiresSecondTrimmedConfirmation(warningMessage: String)
+}
+
+public struct KeeperSwapResult: Sendable, Equatable {
+    public let didSwap: Bool
+    public let updatedGroup: SimilarPhotoGroup
+    public let updatedTriageModel: SwipeTriageModel
+    public let updatedDuplicateDependencies: [String: String]
+
+    public init(
+        didSwap: Bool,
+        updatedGroup: SimilarPhotoGroup,
+        updatedTriageModel: SwipeTriageModel,
+        updatedDuplicateDependencies: [String: String]
+    ) {
+        self.didSwap = didSwap
+        self.updatedGroup = updatedGroup
+        self.updatedTriageModel = updatedTriageModel
+        self.updatedDuplicateDependencies = updatedDuplicateDependencies
+    }
+}
+
 /// Pure confirmation policy carried across multi-step confirmation sheets (cellular re-prompt, post-download warnings, resumed jobs).
 public struct EncodeConfirmationPolicy: Sendable, Equatable {
     public let preserveGPS: Bool
@@ -141,6 +165,22 @@ public enum CapRequirementResult: Sendable, Equatable {
     case proceed
     case alreadyWithinCap
     case requiresTrim(maxDurationSeconds: TimeInterval, targetCapBytes: Int64)
+}
+
+public enum ShareCopyCapEvaluation: Sendable, Equatable {
+    case proceed
+    case presentTrimSheet(
+        maxDurationSeconds: TimeInterval,
+        targetCapBytes: Int64,
+        allowedPresetSwitches: [CompressionPreset],
+        exceededActualBytes: Int64?
+    )
+}
+
+public enum ErrorBannerRetryResolution: Sendable, Equatable {
+    case none
+    case retryShareCopy(videoID: String)
+    case retryBatchQueue(itemIDs: [String])
 }
 
 public struct HDRDisplayInfo: Sendable, Equatable {
@@ -808,5 +848,336 @@ public enum SafetyGuards: Sendable {
             return .savedCopyMissing
         }
         return .allowed
+    }
+
+    // MARK: - R1 Phase 3: Trimmed-Delete Gate, Share Copy Preset Guard, Keeper Swap & Diagnostics
+
+    /// Enforces a fail-closed Critical-tier second explicit confirmation whenever `receipt.wasTrimmed == true`.
+    public static func evaluateVerifiedDeleteApproval(
+        receipt: VerifiedSaveReceipt,
+        trimmedDeleteConfirmed: Bool
+    ) -> TrimmedDeleteApprovalGate {
+        if receipt.wasTrimmed && !trimmedDeleteConfirmed {
+            return .requiresSecondTrimmedConfirmation(
+                warningMessage: receipt.trimmedFootageWarning ?? PostSaveVerifier.trimmedWarningMessage
+            )
+        }
+        return .proceedWithDelete
+    }
+
+    /// Returns strictly allowed recovery preset switches from `.cannotFit` / `TrimRequiredSheet`.
+    /// `Share Copy` never allows switching to `Balanced 1080p` or `Max Save 720p`.
+    public static func allowedTrimPresetSwitches(
+        intent: VideoCompressionIntent,
+        currentPreset: CompressionPreset
+    ) -> [CompressionPreset] {
+        switch intent {
+        case .shareCopy:
+            return currentPreset == .chat10MB ? [.email25MB] : []
+        case .saveAndFreeSpace:
+            return currentPreset == .chat10MB ? [.email25MB, .balanced1080p] : [.balanced1080p]
+        }
+    }
+
+    /// Always runs the `.cannotFit` feasibility check for `Share Copy`, even when the source byte size is already under the target cap
+    /// (for example, a 9 MB, 6-minute clip under `Chat 10 MB`), because `Share Copy` re-encodes above the 150 kbps minimum quality floor.
+    public static func evaluateShareCopyFeasibility(
+        preset: CompressionPreset,
+        knownByteSize: Int64?,
+        durationSeconds: TimeInterval,
+        hasAudio: Bool,
+        trimRange: TrimRange?
+    ) -> ShareCopyCapEvaluation {
+        _ = knownByteSize
+        guard let cap = preset.targetCapBytes else {
+            return .proceed
+        }
+        let effectiveDuration = trimRange?.durationSeconds ?? durationSeconds
+        if case let .cannotFit(maxDur, target) = BitrateCalculator.calculate(
+            durationSeconds: effectiveDuration,
+            targetCapBytes: cap,
+            hasAudio: hasAudio,
+            sourceBytes: nil
+        ) {
+            return .presentTrimSheet(
+                maxDurationSeconds: maxDur,
+                targetCapBytes: target,
+                allowedPresetSwitches: allowedTrimPresetSwitches(intent: .shareCopy, currentPreset: preset),
+                exceededActualBytes: nil
+            )
+        }
+        return .proceed
+    }
+
+    /// Routes post-encode `.exceededCap` in `Share Copy` directly into `TrimRequiredSheet` (never a dead-end `Retry` loop or `Balanced 1080p`).
+    public static func evaluateShareCopyExceededCap(
+        preset: CompressionPreset,
+        sourceDurationSeconds: TimeInterval,
+        attemptedDurationSeconds: TimeInterval,
+        hasAudio: Bool,
+        actualBytes: Int64,
+        targetCapBytes: Int64
+    ) -> ShareCopyCapEvaluation {
+        let usableBits = floor(Double(max(1, targetCapBytes)) * BitrateCalculator.safetyHeadroom) * 8.0
+        let minAudioBps = hasAudio ? BitrateCalculator.minimumAudioBitrateBps : 0
+        let floorMax = max(1.0, floor(usableBits / Double(BitrateCalculator.minimumVideoBitrateBps + minAudioBps)))
+        let safeAttempted = (attemptedDurationSeconds.isFinite && attemptedDurationSeconds > 0)
+            ? attemptedDurationSeconds
+            : max(1.0, sourceDurationSeconds)
+        let denominator = Double(max(actualBytes, targetCapBytes + 1))
+        let scaled = floor(safeAttempted * (Double(max(1, targetCapBytes)) * BitrateCalculator.safetyHeadroom) / denominator)
+        let reducedUpper = safeAttempted > 1.0 ? max(1.0, floor(safeAttempted - 1.0)) : 1.0
+        let recommendedMax = max(1.0, min(floorMax, min(reducedUpper, max(1.0, scaled))))
+        return .presentTrimSheet(
+            maxDurationSeconds: recommendedMax,
+            targetCapBytes: targetCapBytes,
+            allowedPresetSwitches: allowedTrimPresetSwitches(intent: .shareCopy, currentPreset: preset),
+            exceededActualBytes: actualBytes
+        )
+    }
+
+    /// Returns `true` only when the active error banner's recorded `ErrorBannerRetryTarget` has a matching retryable payload.
+    public static func canRetryErrorBanner(
+        target: ErrorBannerRetryTarget,
+        hasFailedQueueItems: Bool,
+        retryableShareCopyAssetID: String?
+    ) -> Bool {
+        switch target {
+        case .none:
+            return false
+        case let .shareCopy(videoID):
+            return !videoID.isEmpty && retryableShareCopyAssetID == videoID
+        case .batchQueue:
+            return hasFailedQueueItems
+        }
+    }
+
+    /// Resolves the exact action for tapping `Retry` on the error banner so a `Share Copy` failure never re-queues a `Save & Free Space` job (or vice versa).
+    public static func resolveErrorBannerRetry(
+        target: ErrorBannerRetryTarget,
+        failedQueueIDs: [String],
+        retryableShareCopyAssetID: String?
+    ) -> ErrorBannerRetryResolution {
+        switch target {
+        case .none:
+            return .none
+        case let .shareCopy(videoID):
+            guard !videoID.isEmpty, retryableShareCopyAssetID == videoID else {
+                return .none
+            }
+            return .retryShareCopy(videoID: videoID)
+        case .batchQueue:
+            guard !failedQueueIDs.isEmpty else {
+                return .none
+            }
+            return .retryBatchQueue(itemIDs: failedQueueIDs)
+        }
+    }
+
+    /// Swaps a `SimilarPhotoGroup` keeper to `newKeeperID`, atomically unqueuing the newly chosen keeper,
+    /// removing its prior duplicate-dependency link, and reparenting all remaining queued duplicates in that group
+    /// to `newKeeperID` (`FU-008` P2 invariant).
+    public static func applyKeeperSwap(
+        in group: SimilarPhotoGroup,
+        newKeeperID: String,
+        triageModel: SwipeTriageModel,
+        bulkDuplicateKeeperByID: [String: String]
+    ) -> KeeperSwapResult {
+        guard !newKeeperID.isEmpty,
+              newKeeperID != group.keeperID,
+              group.items.contains(where: { $0.id == newKeeperID })
+        else {
+            return KeeperSwapResult(
+                didSwap: false,
+                updatedGroup: group,
+                updatedTriageModel: triageModel,
+                updatedDuplicateDependencies: bulkDuplicateKeeperByID
+            )
+        }
+
+        let updatedGroup = group.swappingKeeper(to: newKeeperID)
+        var updatedTriage = triageModel
+        updatedTriage.clearQueuedDecision(for: newKeeperID)
+
+        var updatedDeps = bulkDuplicateKeeperByID
+        updatedDeps.removeValue(forKey: newKeeperID)
+
+        for member in updatedGroup.items where member.id != newKeeperID {
+            if updatedTriage.decisions[member.id] == .queueForRecentlyDeleted {
+                updatedDeps[member.id] = newKeeperID
+            } else if updatedDeps[member.id] != nil {
+                updatedDeps.removeValue(forKey: member.id)
+            }
+        }
+
+        return KeeperSwapResult(
+            didSwap: true,
+            updatedGroup: updatedGroup,
+            updatedTriageModel: updatedTriage,
+            updatedDuplicateDependencies: updatedDeps
+        )
+    }
+
+    /// Formats a deterministic, filename-free Level 3 technical diagnostic string for a verification failure reason.
+    public static func diagnosticCode(for reason: VerificationFailureReason) -> String {
+        switch reason {
+        case .missingSavedAsset:
+            return "missingSavedAsset"
+        case .invalidAssetIdentity:
+            return "invalidAssetIdentity"
+        case .notLocal:
+            return "notLocal"
+        case .notPlayableOrDecodable:
+            return "notPlayableOrDecodable"
+        case .zeroOrNegativeOutput:
+            return "zeroOrNegativeOutput"
+        case let .notSmallerThanOriginal(outputBytes, originalBytes):
+            return "notSmallerThanOriginal(outputBytes: \(outputBytes), originalBytes: \(originalBytes))"
+        case let .exceededTargetCap(actualBytes, targetCapBytes):
+            return "exceededTargetCap(actualBytes: \(actualBytes), targetCapBytes: \(targetCapBytes))"
+        case .invalidDuration:
+            return "invalidDuration"
+        case let .durationDrift(actualSeconds, expectedSeconds):
+            let actual = actualSeconds.isFinite ? String(format: "%.2f", actualSeconds) : "nonFinite"
+            let expected = expectedSeconds.isFinite ? String(format: "%.2f", expectedSeconds) : "nonFinite"
+            return "durationDrift(actualSeconds: \(actual), expectedSeconds: \(expected))"
+        case .missingSourceVideoTrack:
+            return "missingSourceVideoTrack"
+        case let .videoTrackCountMismatch(actual, expected):
+            return "videoTrackCountMismatch(actual: \(actual), expected: \(expected))"
+        case let .audioDropped(sourceAudioTracks):
+            return "audioDropped(sourceAudioTracks: \(sourceAudioTracks))"
+        case .creationDateMismatch:
+            return "creationDateMismatch"
+        case .locationMismatch:
+            return "locationMismatch"
+        case .unexpectedLocationRetained:
+            return "unexpectedLocationRetained"
+        case .captionMismatch:
+            return "captionMismatch"
+        case .favoriteMismatch:
+            return "favoriteMismatch"
+        case .albumMembershipMismatch:
+            return "albumMembershipMismatch"
+        }
+    }
+
+    /// Formats a safe, filename-free diagnostic summary for an `Error` using enum case names or `NSError` domain + code (never raw `localizedDescription`).
+    public static func diagnosticSummary(for error: any Error) -> String {
+        if error is CancellationError {
+            return "CancellationError"
+        }
+        if let serviceError = error as? ShrinkrollServiceError {
+            switch serviceError {
+            case .assetNotFound:
+                return "ShrinkrollServiceError.assetNotFound"
+            case .assetNotFoundOrChanged:
+                return "ShrinkrollServiceError.assetNotFoundOrChanged"
+            case .userCancelled:
+                return "ShrinkrollServiceError.userCancelled"
+            case .inCloudRequiresDownload:
+                return "ShrinkrollServiceError.inCloudRequiresDownload"
+            case .downloadFailed:
+                return "ShrinkrollServiceError.downloadFailed"
+            case .saveFailed:
+                return "ShrinkrollServiceError.saveFailed"
+            case .ambiguousSave:
+                return "ShrinkrollServiceError.ambiguousSave"
+            case .encodeFailed:
+                return "ShrinkrollServiceError.encodeFailed"
+            case .invalidMedia:
+                return "ShrinkrollServiceError.invalidMedia"
+            case .metadataStripFailed:
+                return "ShrinkrollServiceError.metadataStripFailed"
+            case let .insufficientDiskSpace(requiredBytes, availableBytes):
+                return "ShrinkrollServiceError.insufficientDiskSpace(requiredBytes: \(requiredBytes), availableBytes: \(availableBytes))"
+            }
+        }
+        let nsError = error as NSError
+        let safeDomain = sanitizeDiagnosticText(nsError.domain)
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? NSError {
+            let safeUnderlyingDomain = sanitizeDiagnosticText(underlying.domain)
+            return "NSError(domain: \(safeDomain), code: \(nsError.code), underlyingDomain: \(safeUnderlyingDomain), underlyingCode: \(underlying.code))"
+        }
+        return "NSError(domain: \(safeDomain), code: \(nsError.code))"
+    }
+
+    /// Scrubs filesystem paths (including spaces), file URLs, quoted filenames, and bare media filenames from Level 3 diagnostic strings.
+    public static func sanitizeDiagnosticText(_ raw: String) -> String {
+        var scrubbed = raw
+        let mediaExts = "mov|mp4|m4v|heic|heif|jpe?g|png|dng|raw"
+        let allFileExts = "\(mediaExts)|gif|tiff?|webp|avi|mkv|json|tmp|img"
+
+        // 1. Scrub `file://` URLs with spaces up to a known file extension, then any remaining non-whitespace `file://` URLs.
+        if let spacedFileURLRegex = try? NSRegularExpression(
+            pattern: #"file:///(?:[^\s/\r\n"'“”‘’()<>]+(?:\s+[^\s/\r\n"'“”‘’()<>]+)*/)*[^\s/\r\n"'“”‘’()<>]+(?:\s+[^\s/\r\n"'“”‘’()<>]+)*\.(?:"# + allFileExts + #")\b"#,
+            options: [.caseInsensitive]
+        ) {
+            scrubbed = spacedFileURLRegex.stringByReplacingMatches(
+                in: scrubbed,
+                range: NSRange(scrubbed.startIndex..., in: scrubbed),
+                withTemplate: "<local-file>"
+            )
+        }
+        if let urlRegex = try? NSRegularExpression(pattern: #"file://[^\s"'“”‘’()<>]+"#, options: [.caseInsensitive]) {
+            scrubbed = urlRegex.stringByReplacingMatches(
+                in: scrubbed,
+                range: NSRange(scrubbed.startIndex..., in: scrubbed),
+                withTemplate: "<local-file>"
+            )
+        }
+
+        // 2. Scrub Unix file paths containing spaces up to a known file extension (e.g., `/private/var/mobile/Trip to Doctor.mov`),
+        //    then any root-prefixed Unix path without spaces.
+        if let spacedPathRegex = try? NSRegularExpression(
+            pattern: #"(?<![A-Za-z0-9_:])/(?:[^\s/\r\n"'“”‘’()<>]+(?:\s+[^\s/\r\n"'“”‘’()<>]+)*/)+[^\s/\r\n"'“”‘’()<>]+(?:\s+[^\s/\r\n"'“”‘’()<>]+)*\.(?:"# + allFileExts + #")\b"#,
+            options: [.caseInsensitive]
+        ) {
+            scrubbed = spacedPathRegex.stringByReplacingMatches(
+                in: scrubbed,
+                range: NSRange(scrubbed.startIndex..., in: scrubbed),
+                withTemplate: "<local-path>"
+            )
+        }
+        if let pathRegex = try? NSRegularExpression(
+            pattern: #"/(?:Users|var|private|tmp|Volumes|System|Library|Applications|Containers)/[^\s"'“”‘’()<>]+"#
+        ) {
+            scrubbed = pathRegex.stringByReplacingMatches(
+                in: scrubbed,
+                range: NSRange(scrubbed.startIndex..., in: scrubbed),
+                withTemplate: "<local-path>"
+            )
+        }
+
+        // 3. Scrub quoted filenames (`“...”`, `‘...’`, `"..."`, `'...'`) while leaving English contractions (`couldn’t`, `couldn't`) intact.
+        let quotedPatterns = [
+            #"\u201C[^\u201D\r\n]+\u201D"#,
+            #"\u2018(?:[^\u2018\u2019\r\n]|\u2019(?=[A-Za-z0-9]))+\u2019(?![A-Za-z0-9])"#,
+            #""[^"\r\n]+""#,
+            #"(?<![A-Za-z0-9])'(?:[^'\r\n]|'(?=[A-Za-z0-9]))+'(?![A-Za-z0-9])"#,
+        ]
+        for pattern in quotedPatterns {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                scrubbed = regex.stringByReplacingMatches(
+                    in: scrubbed,
+                    range: NSRange(scrubbed.startIndex..., in: scrubbed),
+                    withTemplate: "<redacted-file>"
+                )
+            }
+        }
+
+        // 4. Scrub bare media filenames with extensions (`.mov`, `.mp4`, `.m4v`, `.heic`, `.heif`, `.jpg`, `.jpeg`, `.png`, `.dng`, `.raw`).
+        if let bareMediaRegex = try? NSRegularExpression(
+            pattern: #"[^\s"'“”‘’<>()/:]+\.(?:"# + mediaExts + #")\b"#,
+            options: [.caseInsensitive]
+        ) {
+            scrubbed = bareMediaRegex.stringByReplacingMatches(
+                in: scrubbed,
+                range: NSRange(scrubbed.startIndex..., in: scrubbed),
+                withTemplate: "<redacted-file>"
+            )
+        }
+
+        return scrubbed.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

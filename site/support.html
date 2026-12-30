@@ -77,8 +77,14 @@
       </div>
 
       <div class="faq-item">
+        <h2>What is the difference between &ldquo;Share Copy&rdquo; and &ldquo;Save &amp; Free Space&rdquo;?</h2>
+        <p><strong>Share Copy</strong> (<code>Chat 10 MB</code> or <code>Email 25 MB</code>) creates a verified temporary video copy straight for the system Share Sheet without saving duplicates into Apple Photos or touching your original. External-share copies default to <strong>Location removed</strong> (stripping GPS coordinates even when library Preserve GPS is ON) with a single-tap <strong>Location included</strong> toggle, and retain a <strong>Ready to share</strong> card if you dismiss the Share Sheet early.</p>
+        <p><strong>Save &amp; Free Space</strong> (<code>Balanced 1080p</code>, <code>Max Save 720p</code>, <code>Chat 10 MB</code>, or <code>Email 25 MB</code>) saves a compressed replacement into Apple Photos, re-fetches and verifies it locally, and only then offers to move the original to 30-day <strong>Recently Deleted</strong>.</p>
+      </div>
+
+      <div class="faq-item">
         <h2>What happens if Shrinkroll closes or is interrupted mid-save?</h2>
-        <p>Shrinkroll persists its batch queue and a recovery journal to local storage after every state step. If the app closes while saving to Photos or between saving and prompting to delete, relaunching resumes safely—verifying the saved copy and letting you choose <strong>Move Original to Recently Deleted</strong> or <strong>Keep Both</strong> without re-encoding. If you switch apps mid-encode, Shrinkroll cancels the incomplete temp file cleanly and restarts that item cleanly from the beginning when you return.</p>
+        <p>Shrinkroll persists its batch queue and a recovery journal to local storage after every state step. If the app closes while saving to Photos or between saving and prompting to delete, relaunching resumes safely—verifying the saved copy and letting you choose <strong>Move Original to Recently Deleted</strong> or <strong>Keep Both</strong> without re-encoding. If you switch apps mid-encode, Shrinkroll cancels and removes the incomplete temporary file immediately and pauses the job so you can explicitly choose <strong>Resume</strong> (or <strong>Retry</strong> for Share Copy) or <strong>Cancel</strong> when you return—never auto-restarting silently.</p>
       </div>
 
       <section class="callout" aria-labelledby="contact-heading">

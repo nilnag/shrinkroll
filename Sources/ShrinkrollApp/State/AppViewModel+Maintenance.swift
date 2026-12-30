@@ -44,7 +44,7 @@ extension AppViewModel {
             let invalidatedSet = Set(reconciled.invalidatedDuplicateIDs)
             let filteredDecisions = triageModel.decisions.filter { !invalidatedSet.contains($0.key) }
             triageModel = SwipeTriageModel(items: triageModel.items, decisions: filteredDecisions)
-            lastErrorMessage = "Removed \(reconciled.invalidatedDuplicateIDs.count) queued duplicate(s) because their keeper photo is no longer available in Photos."
+            recordUserError("Removed \(reconciled.invalidatedDuplicateIDs.count) queued duplicate(s) because their keeper photo is no longer available in Photos.")
         }
 
         func assetStillExists(_ id: String) async -> Bool {
@@ -61,13 +61,15 @@ extension AppViewModel {
             let origExists = await assetStillExists(receipt.originalAssetID)
             let savedExists = await assetStillExists(receipt.savedAssetID)
             if !origExists || !savedExists {
-                activeSheet = nil; lastErrorMessage = "Photos library changed while verification was open. Original was kept untouched."
+                activeSheet = nil
+                recordUserError("Photos library changed while verification was open. Original was kept untouched.")
             }
         case let .preview(_, _, _, _, _, _, _, _, _, _, _, _, receipt?):
             let origExists = await assetStillExists(receipt.originalAssetID)
             let savedExists = await assetStillExists(receipt.savedAssetID)
             if !origExists || !savedExists {
-                activeSheet = nil; lastErrorMessage = "Photos library changed while verification was open. Original was kept untouched."
+                activeSheet = nil
+                recordUserError("Photos library changed while verification was open. Original was kept untouched.")
             }
         case let .defectiveCopy(savedID, origID, _):
             let origExists = await assetStillExists(origID)
@@ -175,7 +177,7 @@ extension AppViewModel {
         return AppSystemHelpers.verificationDetails(
             for: receipt, inspection: inspection, job: job,
             expectedFavorite: m.fav, expectedAlbums: m.albums, expectedHDR: m.hdr,
-            fallbackPreset: selectedPreset, captionOSAvailable: isCaptionVerificationAvailable
+            fallbackPreset: workflowPresets.saveAndFreeSpacePreset, captionOSAvailable: isCaptionVerificationAvailable
         )
     }
 
@@ -193,16 +195,20 @@ extension AppViewModel {
             }
             nonDurableSavedIDs.removeAll()
         } catch {
-            lastErrorMessage = "Failed to save queue state: \(error.localizedDescription)"
+            recordUserError(
+                "Failed to save queue state: \(error.localizedDescription)",
+                technicalDetails: ["queuePersistenceFailed", SafetyGuards.diagnosticSummary(for: error)]
+            )
         }
         refreshRecoveryItems()
     }
 
-    func failJob(_ id: String, _ message: String, attemptID: UUID? = nil) {
+    func failJob(_ id: String, _ message: String, diagnostic: String? = nil, attemptID: UUID? = nil) {
         let attemptToRetire = attemptID ?? queue.items[id]?.activeAttemptID
         let didTransition = (try? queue.markSaveFailed(for: id, reason: message)) != nil
+        let diagLine = diagnostic ?? SafetyGuards.sanitizeDiagnosticText(message)
         guard didTransition else {
-            lastErrorMessage = message
+            recordUserError(message, technicalDetails: [diagLine], retryTarget: .none)
             return
         }
         do {
@@ -218,12 +224,16 @@ extension AppViewModel {
             }
             nonDurableSavedIDs.removeAll()
         } catch {
-            lastErrorMessage = "Failed to save queue state: \(error.localizedDescription)"
+            recordUserError(
+                "Failed to save queue state: \(error.localizedDescription)",
+                technicalDetails: ["queuePersistenceFailed", SafetyGuards.diagnosticSummary(for: error)],
+                retryTarget: .batchQueue
+            )
             refreshRecoveryItems()
             return
         }
         refreshRecoveryItems()
-        lastErrorMessage = message
+        recordUserError(message, technicalDetails: [diagLine], retryTarget: .batchQueue)
     }
 
     func refreshRecoveryItems() {
@@ -240,15 +250,24 @@ extension AppViewModel {
             try queueStore.save(queue)
             nonDurableSavedIDs.removeAll()
         } catch {
-            lastErrorMessage = "Failed to save queue state: \(error.localizedDescription)"
+            recordUserError(
+                "Failed to save queue state: \(error.localizedDescription)",
+                technicalDetails: ["queuePersistenceFailed", SafetyGuards.diagnosticSummary(for: error)]
+            )
         }
     }
 
     func persistQueueOrThrow() throws { try queueStore.save(queue) }
 
     func persistLedger() {
-        do { try ledgerStore.save(ledger) }
-        catch { lastErrorMessage = "Failed to save savings ledger: \(error.localizedDescription)" }
+        do {
+            try ledgerStore.save(ledger)
+        } catch {
+            recordUserError(
+                "Failed to save savings ledger: \(error.localizedDescription)",
+                technicalDetails: ["ledgerPersistenceFailed", SafetyGuards.diagnosticSummary(for: error)]
+            )
+        }
     }
 
     func rebuildTriageModel(from items: [PhotoAssetItem]) {

@@ -536,6 +536,21 @@ public struct BatchQueueStateMachine: Sendable, Equatable, Codable {
         }
     }
 
+    /// Cancels and removes a paused (`.interruptedForRestart`) or waiting (`.queued`) item before any Photos save occurs.
+    public mutating func cancelInterruptedOrQueued(for id: String) throws {
+        guard let record = items[id] else {
+            throw QueueTransitionError.invalidTransition(from: .idle, action: "cancelInterruptedOrQueued(missing:\(id))")
+        }
+
+        switch record.state {
+        case .interruptedForRestart, .queued:
+            items.removeValue(forKey: id)
+            orderedIDs.removeAll { $0 == id }
+        default:
+            throw QueueTransitionError.invalidTransition(from: record.state, action: "cancelInterruptedOrQueued")
+        }
+    }
+
     public mutating func restartInterrupted(for id: String, now: Date = Date()) throws {
         guard var record = items[id] else {
             throw QueueTransitionError.invalidTransition(from: .idle, action: "restartInterrupted(missing:\(id))")

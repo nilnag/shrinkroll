@@ -154,6 +154,15 @@ public struct SwipeTriageModel: Sendable, Equatable {
         }
     }
 
+    /// Unqueues `itemID` if it was queued for `Recently Deleted` and prunes queued undo snapshots for `itemID`
+    /// so a newly promoted Similar keeper cannot remain queued or be silently re-queued via Undo.
+    public mutating func clearQueuedDecision(for itemID: String) {
+        if decisions[itemID] == .queueForRecentlyDeleted {
+            decisions.removeValue(forKey: itemID)
+        }
+        undoStack.removeAll { $0.itemID == itemID }
+    }
+
     /// Maps horizontal drag translation to a triage action.
     /// Left (`<= -threshold`) queues for Recently Deleted; right (`>= threshold`) keeps; otherwise returns `nil`.
     @discardableResult

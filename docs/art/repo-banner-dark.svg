@@ -1,66 +1,50 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 280" width="1280" height="280" role="img" aria-label="Shrinkroll — Local-only video and photo compression. Zero tracking.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 280" width="1280" height="280" role="img" aria-label="Shrinkroll — Local-only video and photo compression by Nil Nag. Zero tracking.">
   <defs>
     <clipPath id="card-clip-dark">
-      <rect x="12" y="12" width="1256" height="256" rx="22"/>
+      <rect x="12" y="12" width="1256" height="256" rx="14"/>
     </clipPath>
-    <linearGradient id="bg-dark" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#10151a"/>
-      <stop offset="100%" stop-color="#18232d"/>
-    </linearGradient>
     <linearGradient id="tile-dark" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1f4e68"/>
-      <stop offset="100%" stop-color="#153649"/>
+      <stop offset="0%" stop-color="#211C18"/>
+      <stop offset="100%" stop-color="#13100E"/>
     </linearGradient>
-    <radialGradient id="glow-dark" cx="84%" cy="18%" r="48%">
-      <stop offset="0%" stop-color="#7ab3d4" stop-opacity="0.16"/>
-      <stop offset="100%" stop-color="#7ab3d4" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="lake-dark" cx="90%" cy="88%" r="44%">
-      <stop offset="0%" stop-color="#7ac4a1" stop-opacity="0.11"/>
-      <stop offset="100%" stop-color="#7ac4a1" stop-opacity="0"/>
-    </radialGradient>
   </defs>
-  <rect x="0" y="0" width="1280" height="280" fill="#0d1117"/>
+  <rect x="0" y="0" width="1280" height="280" fill="#171412"/>
   <g clip-path="url(#card-clip-dark)">
-    <rect x="12" y="12" width="1256" height="256" fill="url(#bg-dark)"/>
-    <rect x="12" y="12" width="1256" height="256" fill="url(#glow-dark)"/>
-    <rect x="12" y="12" width="1256" height="256" fill="url(#lake-dark)"/>
-    <g fill="none" stroke="#2c3945" stroke-opacity="0.58" stroke-width="1.2">
-      <circle cx="1108" cy="140" r="88"/>
-      <circle cx="1108" cy="140" r="128"/>
-      <circle cx="1108" cy="140" r="168"/>
-      <circle cx="1108" cy="140" r="208"/>
-    </g>
-    <g transform="translate(1022 54) scale(0.168)" opacity="0.26">
-    <path d="M 160 344 V 288 A 92 92 0 0 1 252 196 H 772 A 92 92 0 0 1 864 288 V 344"
-          fill="none" stroke="#7ab3d4" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M 160 680 V 736 A 92 92 0 0 0 252 828 H 772 A 92 92 0 0 0 864 736 V 680"
-          fill="none" stroke="#7ab3d4" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M 196 426 L 288 512 L 196 598"
-          fill="none" stroke="#7ab3d4" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M 828 426 L 736 512 L 828 598"
-          fill="none" stroke="#7ab3d4" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="512" cy="512" r="126" fill="#7ac4a1" fill-opacity="0.20" stroke="#7ab3d4" stroke-width="34"/>
-    <circle cx="512" cy="512" r="70" fill="#7ac4a1"/>
-    <circle cx="512" cy="512" r="24" fill="#10151a"/></g>
+    <rect x="12" y="12" width="1256" height="256" fill="#221D19"/>
+    <path d="M 1182.38 197.84 A 92.00 92.00 0 0 1 1073.33 217.07 M 1052.36 202.38 A 92.00 92.00 0 0 1 1033.13 93.33 M 1047.82 72.36 A 92.00 92.00 0 0 1 1156.87 53.13 M 1177.84 67.82 A 92.00 92.00 0 0 1 1197.07 176.87 M 1216.03 229.22 A 138.00 138.00 0 0 1 1052.45 258.06 M 1020.98 236.03 A 138.00 138.00 0 0 1 992.14 72.45 M 1014.17 40.98 A 138.00 138.00 0 0 1 1177.75 12.14 M 1209.22 34.17 A 138.00 138.00 0 0 1 1238.06 197.75 M 1249.67 260.59 A 184.00 184.00 0 0 1 1031.57 299.05 M 989.61 269.67 A 184.00 184.00 0 0 1 951.15 51.57 M 980.53 9.61 A 184.00 184.00 0 0 1 1198.63 -28.85 M 1240.59 0.53 A 184.00 184.00 0 0 1 1279.05 218.63 M 1283.31 291.96 A 230.00 230.00 0 0 1 1010.68 340.03 M 958.24 303.31 A 230.00 230.00 0 0 1 910.17 30.68 M 946.89 -21.76 A 230.00 230.00 0 0 1 1219.52 -69.83 M 1271.96 -33.11 A 230.00 230.00 0 0 1 1320.03 239.52 M 1316.95 323.33 A 276.00 276.00 0 0 1 989.80 381.02 M 926.87 336.95 A 276.00 276.00 0 0 1 869.18 9.80 M 913.25 -53.13 A 276.00 276.00 0 0 1 1240.40 -110.82 M 1303.33 -66.75 A 276.00 276.00 0 0 1 1361.02 260.40" fill="none" stroke="#0E0C0A" stroke-width="1.50" stroke-linecap="round"/><path d="M 1184.18 199.64 A 92.00 92.00 0 0 1 1075.13 218.87 M 1054.16 204.18 A 92.00 92.00 0 0 1 1034.93 95.13 M 1049.62 74.16 A 92.00 92.00 0 0 1 1158.67 54.93 M 1179.64 69.62 A 92.00 92.00 0 0 1 1198.87 178.67 M 1217.83 231.02 A 138.00 138.00 0 0 1 1054.25 259.86 M 1022.78 237.83 A 138.00 138.00 0 0 1 993.94 74.25 M 1015.97 42.78 A 138.00 138.00 0 0 1 1179.55 13.94 M 1211.02 35.97 A 138.00 138.00 0 0 1 1239.86 199.55 M 1251.47 262.39 A 184.00 184.00 0 0 1 1033.37 300.85 M 991.41 271.47 A 184.00 184.00 0 0 1 952.95 53.37 M 982.33 11.41 A 184.00 184.00 0 0 1 1200.43 -27.05 M 1242.39 2.33 A 184.00 184.00 0 0 1 1280.85 220.43 M 1285.11 293.76 A 230.00 230.00 0 0 1 1012.48 341.83 M 960.04 305.11 A 230.00 230.00 0 0 1 911.97 32.48 M 948.69 -19.96 A 230.00 230.00 0 0 1 1221.32 -68.03 M 1273.76 -31.31 A 230.00 230.00 0 0 1 1321.83 241.32 M 1318.75 325.13 A 276.00 276.00 0 0 1 991.60 382.82 M 928.67 338.75 A 276.00 276.00 0 0 1 870.98 11.60 M 915.05 -51.33 A 276.00 276.00 0 0 1 1242.20 -109.02 M 1305.13 -64.95 A 276.00 276.00 0 0 1 1362.82 262.20" fill="none" stroke="#2A241F" stroke-width="1.50" stroke-linecap="round"/>
+    <line x1="13" y1="13" x2="1267" y2="13" stroke="#F4EFE8" stroke-opacity="0.09" stroke-width="1.5"/>
   </g>
-  <rect x="12" y="12" width="1256" height="256" rx="22" fill="none" stroke="#2c3945" stroke-width="1.2"/>
+  <rect x="12" y="12" width="1256" height="256" rx="14" fill="none" stroke="#2E2722" stroke-width="1.4"/>
 
-  <rect x="64.00" y="52.00" width="92.00" height="92.00" rx="22.08" fill="url(#tile-dark)"/><g transform="translate(64.00 52.00) scale(0.089844)">
-    <path d="M 160 344 V 288 A 92 92 0 0 1 252 196 H 772 A 92 92 0 0 1 864 288 V 344"
-          fill="none" stroke="#f6f4ef" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M 160 680 V 736 A 92 92 0 0 0 252 828 H 772 A 92 92 0 0 0 864 736 V 680"
-          fill="none" stroke="#f6f4ef" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M 196 426 L 288 512 L 196 598"
-          fill="none" stroke="#f6f4ef" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M 828 426 L 736 512 L 828 598"
-          fill="none" stroke="#f6f4ef" stroke-width="56" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="512" cy="512" r="126" fill="#7ac4a1" fill-opacity="0.20" stroke="#f6f4ef" stroke-width="34"/>
-    <circle cx="512" cy="512" r="70" fill="#7ac4a1"/>
-    <circle cx="512" cy="512" r="24" fill="#f6f4ef"/></g>
-  <text x="180" y="102" font-family="Georgia, 'New York', 'Iowan Old Style', 'Times New Roman', serif" font-size="56" font-weight="700" fill="#f1eee8" letter-spacing="-1.2">Shrinkroll</text>
-  <text x="182" y="138" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="500" fill="#7ab3d4">Local-only video &amp; photo compression. Zero tracking.</text>
+  <rect x="60.00" y="52.00" width="96.00" height="96.00" rx="22.08" fill="url(#tile-dark)" stroke="#362E28" stroke-width="1.4"/><g transform="translate(60.00 52.00) scale(0.093750)">
+    <g transform="translate(10 14)" opacity="0.56">
+      <path d="M 264 176 H 660 A 80 80 0 0 1 740 256 V 544 L 544 740 H 256 A 80 80 0 0 1 176 660 V 264 A 88 88 0 0 1 264 176 Z" fill="#070504"/>
+      <rect x="634" y="634" width="184" height="184" rx="34" transform="rotate(45 726 726)" fill="#070504"/>
+    </g>
+    <path d="M 264 176 H 660 A 80 80 0 0 1 740 256 V 544 L 544 740 H 256 A 80 80 0 0 1 176 660 V 264 A 88 88 0 0 1 264 176 Z" fill="#B85A19" stroke="#E89B54" stroke-width="6"/>
+    <path d="M 190 640 V 264 A 76 76 0 0 1 266 188 H 652"
+          fill="none" stroke="#E89B54" stroke-width="10" stroke-linecap="round" stroke-opacity="0.88"/>
 
-  <line x1="64" y1="176" x2="910" y2="176" stroke="#2c3945" stroke-width="1"/>
-  <text x="64" y="218" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#f1eee8">$0.99 once · Data Not Collected · AGPL-3.0 source · Verified before delete</text>
+    <g transform="translate(8 12)" opacity="0.56">
+      <path d="M 364 300 H 644 A 68 68 0 0 1 712 368 V 566 L 566 712 H 368 A 68 68 0 0 1 300 644 V 364 A 64 64 0 0 1 364 300 Z" fill="#070504"/>
+    </g>
+    <path d="M 364 300 H 644 A 68 68 0 0 1 712 368 V 566 L 566 712 H 368 A 68 68 0 0 1 300 644 V 364 A 64 64 0 0 1 364 300 Z" fill="#E89B54" stroke="#FFB878" stroke-width="6"/>
+    <path d="M 312 630 V 366 A 54 54 0 0 1 366 312 H 634"
+          fill="none" stroke="#FFB878" stroke-width="10" stroke-linecap="round" stroke-opacity="0.92"/>
+
+    <path d="M 418 418 L 548 548 M 548 456 V 548 H 456"
+          fill="none" stroke="#9C4A10" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.52"/>
+    <path d="M 414 414 L 544 544 M 544 452 V 544 H 452"
+          fill="none" stroke="#FFB878" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.86"/>
+
+    <rect x="634" y="634" width="184" height="184" rx="34" transform="rotate(45 726 726)"
+          fill="#53CFA0" stroke="#95E5C6" stroke-width="7"/>
+    <path d="M 684 728 L 714 758 L 774 696"
+          fill="none" stroke="#110E0D" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/></g>
+  <text x="180" y="102" font-family="'Epilogue', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="54" font-weight="700" fill="#F4EFE8" letter-spacing="-1.3">Shrinkroll</text>
+  <text x="182" y="138" font-family="'Work Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21" font-weight="600" fill="#E89B54">Local-only video &amp; photo compression. Zero tracking.</text>
+
+  <rect x="60" y="180" width="760" height="46" rx="8" fill="#110E0D" stroke="#2E2722" stroke-width="1.1"/>
+  <circle cx="84" cy="203" r="5" fill="#53CFA0"/>
+  <text x="100" y="209" font-family="'Work Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" fill="#F4EFE8">$0.99 once  ·  Data Not Collected  ·  AGPL-3.0 source  ·  Share Copy &amp; Verified Save</text>
 </svg>

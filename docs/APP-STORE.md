@@ -44,16 +44,16 @@ Shrink large 4K videos and oversized photos right on your device. No accounts, n
 
 Shrinkroll is built for people who want a calm, honest tool to shrink big video files and clean up old screenshots without handing their photo library to remote servers or weekly subscriptions.
 
-### Shrink Videos to Fit Real Upload Limits
-- Pick clear decimal megabyte targets (`Chat 10 MB` or `Email 25 MB`) or choose `Balanced 1080p` and `Max Save` presets.
-- See your largest local videos sorted biggest-first in clear decimal MB and GB so you can find space hogs fast.
+### Two Clear Video Workflows: Share Copy & Save Space
+- **Share Copy (`Chat 10 MB` or `Email 25 MB`):** Export a verified temporary file straight to the system Share Sheet while leaving your original video untouched in Photos. External-share copies default to stripping GPS coordinates (`Location removed`) with a single-tap `Location included` toggle, verify playability, audio, size cap, and GPS state before sharing, and retain an inline `"Ready to share"` card if you cancel the Share Sheet so you never re-encode twice.
+- **Save & Free Space (`Balanced 1080p`, `Max Save 720p`, `Chat 10 MB`, `Email 25 MB`):** Save a compressed replacement to your Photos library and see your largest local videos sorted biggest-first in clear decimal MB and GB (`1 MB = 1,000,000 bytes`).
 - Keep HDR color with HEVC by default, or switch to H.264 when you need broader compatibility (with a clear notice before HDR-to-SDR conversion).
-- If a long clip cannot fit inside a strict size cap, Shrinkroll tells you upfront and lets you trim the clip or choose a larger preset. Trimmed saves default to keeping both copies so you never lose cut footage by accident.
+- If a long clip cannot fit inside a strict size cap, Shrinkroll tells you upfront and lets you trim the clip or switch to `Email 25 MB`. Trimmed library saves default to keeping both copies and require an explicit second confirmation before moving the full-length original to Recently Deleted.
 
 ### Clear Old Screenshots & Similar Shots Safely
-- Review old screenshots month by month using swipe gestures or single-tap Keep and Queue buttons built for screen reader support and one-handed use.
-- Group near-duplicate photos using on-device image matching, keeping the sharpest high-resolution shot by default.
-- Strip or preserve GPS location metadata with a single toggle before saving compressed copies.
+- Review old screenshots month by month using swipe gestures or single-tap Keep, Queue, and Undo buttons built for screen reader support and one-handed use.
+- Group near-duplicate photos using on-device image matching, pre-selecting the sharpest high-resolution shot and providing a single-tap `Keep This One` override on every sibling photo.
+- Keep GPS location on personal library copies by default while stripping location automatically on temporary `Share Copy` exports unless you choose to include it.
 
 ### Verifies Every Saved Copy Before Touching Originals
 - Shrinkroll saves the compressed file to your Photos library, re-fetches the saved item, and checks playability, file size, duration, audio tracks, and metadata before offering to move the original.
@@ -101,7 +101,7 @@ All App Store and website screenshots must be exported as **opaque sRGB PNGs (`h
   - `NSPrivacyAccessedAPICategoryFileTimestamp` — **`C617.1`** (timestamps on local temporary export files)
   - `NSPrivacyAccessedAPICategoryDiskSpace` — **`E174.1`** (checking free storage before encoding)
 - **Optional Photos Cloud Downloads:** Cloud-only assets are clearly badged and never downloaded automatically. Download runs solely through Apple's Photos framework after an explicit user tap, plus an additional cellular confirmation prompt when off Wi-Fi.
-- **Safe 30-Day Recently Deleted Flow:** Originals are never permanently erased. Shrinkroll saves the compressed asset to Photos, re-fetches it by `localIdentifier` (`isNetworkAccessAllowed = false`), verifies playability, size reduction, duration, audio presence, and preserved metadata, and only then offers `PHAssetChangeRequest.deleteAssets(_:)` (which moves originals to Apple Photos' 30-day **Recently Deleted** album).
+- **Two Non-Destructive Video Workflows (`Share Copy` vs. `Save & Free Space`):** `Share Copy` encodes a temporary `Chat 10 MB` or `Email 25 MB` file inside the app sandbox, strips GPS coordinates by default (`Location removed`, verified before opening `UIActivityViewController`), leaves the Photos library untouched, and cleans up temporary files on completion, `Done`, or termination. `Save & Free Space` saves the compressed asset to Photos, re-fetches it by `localIdentifier` (`isNetworkAccessAllowed = false`), verifies playability, size reduction, duration, audio presence, and preserved metadata, and only then offers `PHAssetChangeRequest.deleteAssets(_:)` (moving originals to Apple Photos' 30-day **Recently Deleted** album, with a second explicit confirmation dialog when `wasTrimmed == true`).
 - **StoreKit Usage:** Paid upfront (`$0.99`) with zero in-app purchases or subscriptions. `StoreKit` is used exclusively for read-only `AppTransaction.shared` environment checking and one-time production `AppStore.requestReview(in:)` after `≥100 MB` of verified savings.
 
 ## Physical Real-Device QA Checklist (Required Before Public Submission)
@@ -114,5 +114,6 @@ All App Store and website screenshots must be exported as **opaque sRGB PNGs (`h
 - [ ] **VoiceOver:** Navigate Videos, Photos (including swipe triage Keep/Queue buttons), and Settings & Trust using VoiceOver; confirm every control has clear labels and minimum `44×44pt` targets.
 - [ ] **Dynamic Type:** Test up to Accessibility XXL font sizes across all tabs, sheets, and verification cards with no clipped text or broken layouts.
 - [ ] **Reduce Motion:** Enable Reduce Motion and confirm all transitions and triage cards respect the setting cleanly.
-- [ ] **Interrupted-Save Recovery:** Force-quit the app immediately after saving a compressed copy and before confirming deletion; relaunch and verify recovery resumes cleanly in `interruptedBetweenSaveAndDelete` (offering **Move Original to Recently Deleted** or **Keep Both**) without re-encoding, and verify backgrounding mid-encode cancels cleanly and restarts on return.
+- [ ] **Interrupted-Save Recovery:** Force-quit the app immediately after saving a compressed copy and before confirming deletion; relaunch and verify recovery resumes cleanly in `interruptedBetweenSaveAndDelete` (offering **Move Original to Recently Deleted** or **Keep Both**) without re-encoding, and verify backgrounding mid-encode cancels the partial temporary file cleanly and pauses for explicit user-controlled **Resume** or **Cancel** on return.
+- [ ] **Share Copy Temp Lifecycle & GPS Strip:** Encode a 4K GPS-tagged clip in **Share Copy** (`Chat 10 MB` and `Email 25 MB`); verify `"Location removed"` is default and strips GPS from the temporary shared file while leaving the Photos original and savings ledger untouched, verify toggling `"Location included"` preserves GPS on the temp file, confirm cancelling the Share Sheet retains the inline `"Ready to share"` card (**Share Again** / **Done**), and confirm completing share or tapping **Done** purges the temporary file.
 - [ ] **Real-Device Screenshots & 20-Sec Silent Demo Clip:** Capture final opaque sRGB PNGs (`1206×2622`, `2064×2752`, `5244×2950`, `603×1311`, `hasAlpha: no`) on physical hardware replacing illustrative simulator demo captures, and record the measured 20-second silent demo clip for the Press Kit and launch posts.

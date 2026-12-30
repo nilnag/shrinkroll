@@ -1,5 +1,31 @@
 import Foundation
 
+/// Explicit top-level video workflows separating temporary Share Sheet copies from Photos library replacements.
+public enum VideoCompressionIntent: String, Sendable, CaseIterable, Codable, Equatable {
+    case shareCopy
+    case saveAndFreeSpace
+
+    public var displayName: String {
+        switch self {
+        case .shareCopy: return "Share Copy"
+        case .saveAndFreeSpace: return "Save & Free Space"
+        }
+    }
+
+    public var availablePresets: [CompressionPreset] {
+        switch self {
+        case .shareCopy:
+            return [.chat10MB, .email25MB]
+        case .saveAndFreeSpace:
+            return CompressionPreset.allCases
+        }
+    }
+
+    public func normalizedPreset(_ preset: CompressionPreset) -> CompressionPreset {
+        availablePresets.contains(preset) ? preset : .chat10MB
+    }
+}
+
 /// Compression presets using decimal megabytes (`1 MB = 1_000_000 bytes`) to match messaging and email upload caps.
 public enum CompressionPreset: String, Sendable, CaseIterable, Codable, Equatable {
     case chat10MB

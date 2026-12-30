@@ -347,6 +347,73 @@ public enum VerificationOutcome: Sendable, Equatable, Codable {
     case failed(reasons: [VerificationFailureReason])
 }
 
+/// Metadata inspected from a temporary `Share Copy` export file before opening the native Share Sheet.
+public struct ShareCopyTempDescriptor: Sendable, Equatable {
+    public let existsLocally: Bool
+    public let isPlayable: Bool
+    public let outputBytes: Int64
+    public let durationSeconds: TimeInterval?
+    public let videoTrackCount: Int
+    public let playableAudioTrackCount: Int
+    public let hasLocationMetadata: Bool
+    public let locationMetadataReadFailed: Bool
+
+    public init(
+        existsLocally: Bool,
+        isPlayable: Bool,
+        outputBytes: Int64,
+        durationSeconds: TimeInterval?,
+        videoTrackCount: Int,
+        playableAudioTrackCount: Int,
+        hasLocationMetadata: Bool,
+        locationMetadataReadFailed: Bool = false
+    ) {
+        self.existsLocally = existsLocally
+        self.isPlayable = isPlayable
+        self.outputBytes = outputBytes
+        self.durationSeconds = durationSeconds
+        self.videoTrackCount = videoTrackCount
+        self.playableAudioTrackCount = playableAudioTrackCount
+        self.hasLocationMetadata = hasLocationMetadata
+        self.locationMetadataReadFailed = locationMetadataReadFailed
+    }
+}
+
+/// Unforgeable receipt minted only by `PostSaveVerifier.verifyShareCopy` after temporary export checks pass.
+public struct VerifiedShareCopyReceipt: Sendable, Equatable {
+    public let assetID: String
+    public let outputBytes: Int64
+    public let targetCapBytes: Int64
+    public let includeLocation: Bool
+    public let wasTrimmed: Bool
+    public let verifiedTrimRange: TrimRange?
+
+    public var locationStatusLabel: String {
+        includeLocation ? "Location included" : "Location removed"
+    }
+
+    internal init(
+        assetID: String,
+        outputBytes: Int64,
+        targetCapBytes: Int64,
+        includeLocation: Bool,
+        wasTrimmed: Bool,
+        verifiedTrimRange: TrimRange?
+    ) {
+        self.assetID = assetID
+        self.outputBytes = outputBytes
+        self.targetCapBytes = targetCapBytes
+        self.includeLocation = includeLocation
+        self.wasTrimmed = wasTrimmed
+        self.verifiedTrimRange = verifiedTrimRange
+    }
+}
+
+public enum ShareCopyVerificationOutcome: Sendable, Equatable {
+    case passed(VerifiedShareCopyReceipt)
+    case failed(reasons: [VerificationFailureReason])
+}
+
 /// Fail-closed gate that checks the re-fetched saved Photos asset before the original can be offered for deletion.
 public enum PostSaveVerifier: Sendable {
     public static let maxDurationDriftSeconds: TimeInterval = 0.5
@@ -497,6 +564,110 @@ public enum PostSaveVerifier: Sendable {
             verifiedTrimRange: expectation.trimRange,
             defaultAction: defaultAction,
             trimmedFootageWarning: warning
+        )
+        return .passed(receipt)
+    }
+
+    /// Fail-closed gate that verifies a temporary `Share Copy` file (playability, audio, `0 < size <= targetCapBytes`,
+    /// duration, and exact GPS presence/removal matching `includeLocation`) before opening the system Share Sheet.
+    public static func verifyShareCopy(
+        assetID: String,
+        sourceDurationSeconds: TimeInterval,
+        sourceVideoTrackCount: Int = 1,
+        sourceAudioTrackCount: Int,
+        sourceHasLocation: Bool,
+        temp: ShareCopyTempDescriptor?,
+        targetCapBytes: Int64,
+        includeLocation: Bool,
+        trimRange: TrimRange? = nil
+    ) -> ShareCopyVerificationOutcome {
+        guard let temp else {
+            return .failed(reasons: [.missingSavedAsset])
+        }
+
+        var reasons: [VerificationFailureReason] = []
+
+        if assetID.isEmpty {
+            reasons.append(.invalidAssetIdentity)
+        }
+
+        if !temp.existsLocally {
+            reasons.append(.notLocal)
+        }
+
+        if !temp.isPlayable {
+            reasons.append(.notPlayableOrDecodable)
+        }
+
+        if temp.outputBytes <= 0 {
+            reasons.append(.zeroOrNegativeOutput)
+        } else if targetCapBytes <= 0 || temp.outputBytes > targetCapBytes {
+            reasons.append(.exceededTargetCap(actualBytes: temp.outputBytes, targetCapBytes: targetCapBytes))
+        }
+
+        let expectedDuration: TimeInterval?
+        if sourceDurationSeconds.isFinite, sourceDurationSeconds > 0 {
+            if let trim = trimRange {
+                if trim.startSeconds.isFinite,
+                   trim.endSeconds.isFinite,
+                   trim.startSeconds >= 0,
+                   trim.endSeconds > trim.startSeconds,
+                   trim.endSeconds <= sourceDurationSeconds
+                {
+                    expectedDuration = trim.durationSeconds
+                } else {
+                    expectedDuration = nil
+                }
+            } else {
+                expectedDuration = sourceDurationSeconds
+            }
+        } else {
+            expectedDuration = nil
+        }
+
+        if let expected = expectedDuration,
+           expected.isFinite,
+           expected > 0,
+           let actual = temp.durationSeconds,
+           actual.isFinite,
+           actual > 0
+        {
+            if abs(actual - expected) > maxDurationDriftSeconds {
+                reasons.append(.durationDrift(actualSeconds: actual, expectedSeconds: expected))
+            }
+        } else {
+            reasons.append(.invalidDuration)
+        }
+
+        if sourceVideoTrackCount < 1 {
+            reasons.append(.missingSourceVideoTrack)
+        } else if temp.videoTrackCount != sourceVideoTrackCount {
+            reasons.append(.videoTrackCountMismatch(actual: temp.videoTrackCount, expected: sourceVideoTrackCount))
+        }
+
+        if sourceAudioTrackCount >= 1 && temp.playableAudioTrackCount < 1 {
+            reasons.append(.audioDropped(sourceAudioTracks: sourceAudioTrackCount))
+        }
+
+        if includeLocation {
+            if temp.locationMetadataReadFailed || (sourceHasLocation && !temp.hasLocationMetadata) {
+                reasons.append(.locationMismatch)
+            }
+        } else if temp.locationMetadataReadFailed || temp.hasLocationMetadata {
+            reasons.append(.unexpectedLocationRetained)
+        }
+
+        if !reasons.isEmpty {
+            return .failed(reasons: reasons)
+        }
+
+        let receipt = VerifiedShareCopyReceipt(
+            assetID: assetID,
+            outputBytes: temp.outputBytes,
+            targetCapBytes: targetCapBytes,
+            includeLocation: includeLocation,
+            wasTrimmed: trimRange != nil,
+            verifiedTrimRange: trimRange
         )
         return .passed(receipt)
     }

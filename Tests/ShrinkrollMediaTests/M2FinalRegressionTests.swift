@@ -802,4 +802,616 @@ final class M2FinalRegressionTests: XCTestCase {
             .alreadyWithinCap
         )
     }
+
+    // MARK: - Phase 3 R1: Critical Trimmed-Delete Gate, Keep This One Reparenting (FU-008), & Take C Contrast
+
+    func testPhase3TrimmedDeleteRequiresSecondExplicitConfirmationFailClosed() throws {
+        let now = Date(timeIntervalSince1970: 1_767_000_000)
+        let source = SourceMediaDescriptor(
+            assetID: "orig-trim-1",
+            kind: .video,
+            originalBytes: 120_000_000,
+            durationSeconds: 180.0,
+            videoTrackCount: 1,
+            audioTrackCount: 1,
+            creationDate: now,
+            location: nil,
+            caption: nil,
+            sourceRevisionFingerprint: "v1|orig-trim-1"
+        )
+        let trim = try XCTUnwrap(TrimRange(startSeconds: 0, endSeconds: 45, sourceDuration: 180.0))
+        let trimmedSaved = SavedAssetDescriptor(
+            assetID: "saved-trim-1",
+            existsLocally: true,
+            isPlayableOrDecodable: true,
+            outputBytes: 9_200_000,
+            durationSeconds: 45.0,
+            videoTrackCount: 1,
+            playableAudioTrackCount: 1,
+            creationDate: now,
+            location: nil,
+            caption: nil
+        )
+        let trimmedOutcome = PostSaveVerifier.verify(
+            source: source,
+            saved: trimmedSaved,
+            expectation: EncodeExpectation(trimRange: trim, targetCapBytes: 10_000_000, preserveGPS: true, verifyCaption: false)
+        )
+        guard case let .passed(trimmedReceipt) = trimmedOutcome else {
+            return XCTFail("Expected trimmed receipt to pass verification")
+        }
+        XCTAssertTrue(trimmedReceipt.wasTrimmed)
+        XCTAssertEqual(trimmedReceipt.defaultAction, .keepBoth)
+
+        // Fail closed until second Critical-tier confirmation is explicitly granted!
+        XCTAssertEqual(
+            SafetyGuards.evaluateVerifiedDeleteApproval(receipt: trimmedReceipt, trimmedDeleteConfirmed: false),
+            .requiresSecondTrimmedConfirmation(warningMessage: PostSaveVerifier.trimmedWarningMessage)
+        )
+        XCTAssertEqual(
+            SafetyGuards.evaluateVerifiedDeleteApproval(receipt: trimmedReceipt, trimmedDeleteConfirmed: true),
+            .proceedWithDelete
+        )
+
+        // Untrimmed receipt does not require trimmed second dialog.
+        let fullSaved = SavedAssetDescriptor(
+            assetID: "saved-full-1",
+            existsLocally: true,
+            isPlayableOrDecodable: true,
+            outputBytes: 22_000_000,
+            durationSeconds: 180.0,
+            videoTrackCount: 1,
+            playableAudioTrackCount: 1,
+            creationDate: now,
+            location: nil,
+            caption: nil
+        )
+        guard case let .passed(fullReceipt) = PostSaveVerifier.verify(
+            source: source,
+            saved: fullSaved,
+            expectation: EncodeExpectation(trimRange: nil, targetCapBytes: 25_000_000, preserveGPS: true, verifyCaption: false)
+        ) else {
+            return XCTFail("Expected full receipt to pass verification")
+        }
+        XCTAssertFalse(fullReceipt.wasTrimmed)
+        XCTAssertEqual(
+            SafetyGuards.evaluateVerifiedDeleteApproval(receipt: fullReceipt, trimmedDeleteConfirmed: false),
+            .proceedWithDelete
+        )
+    }
+
+    func testPhase3KeepThisOneSwapsKeeperUnqueuesNewKeeperAndReparentsRemainingDuplicates() {
+        func makePhoto(_ id: String, bytes: Int64) -> PhotoAssetItem {
+            PhotoAssetItem(
+                id: id,
+                monthKey: "2026-12",
+                creationDate: Date(timeIntervalSince1970: 1_767_000_000),
+                pixelWidth: 4032,
+                pixelHeight: 3024,
+                knownByteSize: bytes,
+                isInCloud: false,
+                isScreenshot: false,
+                descriptor: MediaDescriptor(),
+                location: nil,
+                caption: nil,
+                isFavorite: false,
+                userAlbumIDs: []
+            )
+        }
+
+        let photoK = makePhoto("K", bytes: 8_000_000)
+        let photoA = makePhoto("A", bytes: 7_500_000)
+        let photoB = makePhoto("B", bytes: 7_200_000)
+        let initialGroup = SimilarPhotoGroup(keeperID: "K", duplicateIDs: ["A", "B"], items: [photoK, photoA, photoB])
+
+        var triage = SwipeTriageModel(items: [
+            TriageItem(id: "K", monthKey: "2026-12", byteSize: 8_000_000, isScreenshot: false),
+            TriageItem(id: "A", monthKey: "2026-12", byteSize: 7_500_000, isScreenshot: false),
+            TriageItem(id: "B", monthKey: "2026-12", byteSize: 7_200_000, isScreenshot: false),
+        ])
+
+        // Step 1: Queue duplicates A and B with initial keeper K.
+        _ = triage.perform(.queueForRecentlyDeleted, for: "A")
+        _ = triage.perform(.queueForRecentlyDeleted, for: "B")
+        let initialDeps = SafetyGuards.recordDuplicateDependencies(
+            duplicateIDs: ["A", "B"],
+            keeperID: "K",
+            existing: [:]
+        )
+        XCTAssertEqual(triage.queuedAssetIDs, ["A", "B"])
+        XCTAssertEqual(initialDeps, ["A": "K", "B": "K"])
+
+        // Step 2: Tap "Keep This One" on A.
+        let swap = SafetyGuards.applyKeeperSwap(
+            in: initialGroup,
+            newKeeperID: "A",
+            triageModel: triage,
+            bulkDuplicateKeeperByID: initialDeps
+        )
+        XCTAssertTrue(swap.didSwap)
+        XCTAssertEqual(swap.updatedGroup.keeperID, "A")
+        XCTAssertEqual(swap.updatedGroup.duplicateIDs, ["K", "B"])
+
+        // Invariant 1: New keeper A MUST be unqueued!
+        XCTAssertNil(swap.updatedTriageModel.decisions["A"])
+        XCTAssertEqual(swap.updatedTriageModel.queuedAssetIDs, ["B"])
+
+        // Invariant 2: A's old duplicate dependency link MUST be removed, and remaining queued duplicate B MUST reparent to A!
+        XCTAssertNil(swap.updatedDuplicateDependencies["A"])
+        XCTAssertEqual(swap.updatedDuplicateDependencies, ["B": "A"])
+
+        // Invariant 3: `requiredSurvivingIDsForTriageCommit` MUST protect A (both with visible groups and if groups were cleared)!
+        let validIDs: Set<String> = ["K", "A", "B"]
+        XCTAssertEqual(
+            SafetyGuards.requiredSurvivingIDsForTriageCommit(
+                exactIDs: swap.updatedTriageModel.queuedAssetIDs,
+                similarGroups: [swap.updatedGroup],
+                bulkDuplicateKeeperByID: swap.updatedDuplicateDependencies,
+                validPhotoIDs: validIDs
+            ),
+            .success(["A"])
+        )
+        XCTAssertEqual(
+            SafetyGuards.requiredSurvivingIDsForTriageCommit(
+                exactIDs: swap.updatedTriageModel.queuedAssetIDs,
+                similarGroups: [],
+                bulkDuplicateKeeperByID: swap.updatedDuplicateDependencies,
+                validPhotoIDs: validIDs
+            ),
+            .success(["A"])
+        )
+        XCTAssertEqual(
+            SafetyGuards.requiredSurvivingIDsForTriageCommit(
+                exactIDs: ["A", "B"],
+                similarGroups: [],
+                bulkDuplicateKeeperByID: swap.updatedDuplicateDependencies,
+                validPhotoIDs: validIDs
+            ),
+            .failure(.missingOrQueuedKeeper(duplicateID: "B", keeperID: "A"))
+        )
+    }
+
+    func testPhase3ShareCopyTrimRecoveryDiagnosticsAndTakeC4WayWCAGContrast() {
+        // 1. Share Copy .cannotFit recovery never allows Balanced 1080p.
+        XCTAssertEqual(SafetyGuards.allowedTrimPresetSwitches(intent: .shareCopy, currentPreset: .chat10MB), [.email25MB])
+        XCTAssertEqual(SafetyGuards.allowedTrimPresetSwitches(intent: .shareCopy, currentPreset: .email25MB), [])
+        XCTAssertFalse(SafetyGuards.allowedTrimPresetSwitches(intent: .shareCopy, currentPreset: .chat10MB).contains(.balanced1080p))
+
+        // Save & Free Space allows Email 25 MB (from Chat 10 MB) and Balanced 1080p.
+        XCTAssertEqual(
+            SafetyGuards.allowedTrimPresetSwitches(intent: .saveAndFreeSpace, currentPreset: .chat10MB),
+            [.email25MB, .balanced1080p]
+        )
+        XCTAssertEqual(
+            SafetyGuards.allowedTrimPresetSwitches(intent: .saveAndFreeSpace, currentPreset: .email25MB),
+            [.balanced1080p]
+        )
+
+        // 2. Level 3 diagnostic sanitizer strips private filenames and paths.
+        let rawError = "Failed reading file:///Users/alice/Movies/Birthday_Secret_2026.MOV and /private/var/mobile/Media/DCIM/100APPLE/IMG_4242.MOV"
+        let sanitized = SafetyGuards.sanitizeDiagnosticText(rawError)
+        XCTAssertFalse(sanitized.contains("Birthday_Secret_2026"))
+        XCTAssertFalse(sanitized.contains("IMG_4242"))
+        XCTAssertTrue(sanitized.contains("<local-file>"))
+        XCTAssertTrue(sanitized.contains("<local-path>"))
+        XCTAssertEqual(
+            SafetyGuards.diagnosticCode(for: .exceededTargetCap(actualBytes: 10_412_800, targetCapBytes: 10_000_000)),
+            "exceededTargetCap(actualBytes: 10412800, targetCapBytes: 10000000)"
+        )
+
+        // 3. Take C 4-way palette WCAG 2.1 AA (>= 4.5:1) & Increase Contrast AAA (>= 7.0:1) verification.
+        func relLuminance(_ r: Int, _ g: Int, _ b: Int) -> Double {
+            func chan(_ c: Int) -> Double {
+                let s = Double(c) / 255.0
+                return s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * chan(r) + 0.7152 * chan(g) + 0.0722 * chan(b)
+        }
+        func contrast(_ a: (Int, Int, Int), _ b: (Int, Int, Int)) -> Double {
+            let l1 = relLuminance(a.0, a.1, a.2)
+            let l2 = relLuminance(b.0, b.1, b.2)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+
+        let lightSurfaces = [(255, 255, 255), (242, 242, 247)]
+        let darkSurfaces = [(0, 0, 0), (28, 28, 30), (44, 44, 46)]
+        func blend(_ fg: (Int, Int, Int), _ bg: (Int, Int, Int), alpha: Double) -> (Int, Int, Int) {
+            (
+                Int((Double(fg.0) * alpha + Double(bg.0) * (1.0 - alpha)).rounded()),
+                Int((Double(fg.1) * alpha + Double(bg.1) * (1.0 - alpha)).rounded()),
+                Int((Double(fg.2) * alpha + Double(bg.2) * (1.0 - alpha)).rounded())
+            )
+        }
+        let tokens: [(String, (Int, Int, Int), (Int, Int, Int), (Int, Int, Int), (Int, Int, Int))] = [
+            ("terracotta", (0x8C, 0x3B, 0x08), (0x6B, 0x28, 0x00), (0xF0, 0x9A, 0x4F), (0xFF, 0xB8, 0x78)),
+            ("jade", (0x0D, 0x5E, 0x43), (0x06, 0x4A, 0x33), (0x53, 0xCF, 0xA0), (0x70, 0xF0, 0xBE)),
+            ("caution", (0x75, 0x43, 0x00), (0x59, 0x31, 0x00), (0xF0, 0xBC, 0x54), (0xFF, 0xD2, 0x75)),
+            ("danger", (0x9C, 0x1E, 0x19), (0x7A, 0x10, 0x0C), (0xFF, 0x85, 0x7D), (0xFF, 0xA6, 0xA1)),
+            ("mutedText", (0x54, 0x48, 0x40), (0x3A, 0x30, 0x2A), (0xB5, 0xAA, 0xA0), (0xD8, 0xCF, 0xC7)),
+        ]
+        for (name, light, lightHigh, dark, darkHigh) in tokens {
+            for bg in lightSurfaces {
+                XCTAssertGreaterThanOrEqual(contrast(light, bg), 4.5, "\(name) light failed AA on \(bg)")
+                XCTAssertGreaterThanOrEqual(contrast(light, blend(light, bg, alpha: 0.14)), 4.5, "\(name) light pill failed AA on \(bg)")
+                XCTAssertGreaterThanOrEqual(contrast(lightHigh, bg), 7.0, "\(name) lightHigh failed AAA on \(bg)")
+            }
+            for bg in darkSurfaces {
+                XCTAssertGreaterThanOrEqual(contrast(dark, bg), 4.5, "\(name) dark failed AA on \(bg)")
+                XCTAssertGreaterThanOrEqual(contrast(dark, blend(dark, bg, alpha: 0.14)), 4.5, "\(name) dark pill failed AA on \(bg)")
+                XCTAssertGreaterThanOrEqual(contrast(darkHigh, bg), 7.0, "\(name) darkHigh failed AAA on \(bg)")
+            }
+        }
+
+        // Filled button backgrounds with #FFFFFF labels.
+        let white = (255, 255, 255)
+        for (btnName, normal, high) in [
+            ("terracottaButton", (0x8C, 0x3B, 0x08), (0x6B, 0x28, 0x00)),
+            ("jadeButton", (0x0D, 0x5E, 0x43), (0x06, 0x4A, 0x33)),
+            ("cautionButton", (0x75, 0x43, 0x00), (0x59, 0x31, 0x00)),
+            ("dangerButton", (0x9C, 0x1E, 0x19), (0x7A, 0x10, 0x0C)),
+        ] {
+            XCTAssertGreaterThanOrEqual(contrast(normal, white), 7.0, "\(btnName) normal failed AAA with white label")
+            XCTAssertGreaterThanOrEqual(contrast(high, white), 10.0, "\(btnName) highContrast failed 10:1 AAA with white label")
+        }
+    }
+
+    // MARK: - Phase 3 R1 Remediation v2 Regressions (P1-1, P2-1..3, P3-3..5)
+
+    func testR1v2ShareCopySessionTokenMintingCancelShareAgainCompleteAndLocationReset() throws {
+        let tempFileA = tempDir.appendingPathComponent("shrinkroll-share-token-A.mp4")
+        let tempFileB = tempDir.appendingPathComponent("shrinkroll-share-token-B.mp4")
+        try Data("verified-share-bytes-A".utf8).write(to: tempFileA, options: .atomic)
+        try Data("verified-share-bytes-B".utf8).write(to: tempFileB, options: .atomic)
+
+        var session = ShareCopySessionState()
+        XCTAssertFalse(session.includeLocation)
+
+        // User enables Location included for this share.
+        session.toggleIncludeLocation()
+        XCTAssertTrue(session.includeLocation)
+
+        let itemA = ReadyShareCopyItem(
+            assetID: "vid-share-1",
+            title: "Clip 1",
+            fileURL: tempFileA,
+            outputBytes: 8_400_000,
+            targetCapBytes: 10_000_000,
+            preset: .chat10MB,
+            codec: .hevc,
+            includeLocation: session.includeLocation,
+            wasTrimmed: false
+        )
+
+        // 1. Initial presentation mints token T1 and populates readyItem + activeRequest.
+        let req1 = session.presentReadyCopy(itemA)
+        XCTAssertEqual(session.readyItem, itemA)
+        XCTAssertEqual(session.activeRequest, req1)
+        XCTAssertEqual(req1.itemID, itemA.id)
+        XCTAssertEqual(req1.fileURL, tempFileA)
+
+        // 2. Cancelling the Share Sheet (`completed == false`) retains `readyItem` + temp file and clears `activeRequest`.
+        session.handleShareCompletion(itemID: itemA.id, completed: false, requestToken: req1.token)
+        XCTAssertNil(session.activeRequest, "Active share request must clear on dismiss/cancel")
+        XCTAssertEqual(session.readyItem, itemA, "readyShareCopy must survive cancelled Share Sheet")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tempFileA.path), "Temp file must remain on disk after cancel")
+
+        // 3. Tapping "Share Again" mints a distinct fresh UUID token T2 != T1.
+        let req2 = try XCTUnwrap(session.shareAgain())
+        XCTAssertNotEqual(req2.token, req1.token, "shareAgain() must always mint a fresh request UUID")
+        XCTAssertEqual(req2.itemID, itemA.id)
+        XCTAssertEqual(session.activeRequest, req2)
+
+        // 4. Completing the Share Sheet (`completed == true`) purges the temp file, clears readyItem & activeRequest,
+        //    and resets `includeLocation` back to `false` ("Location removed") for the next video.
+        session.handleShareCompletion(itemID: itemA.id, completed: true, requestToken: req2.token)
+        XCTAssertNil(session.activeRequest)
+        XCTAssertNil(session.readyItem)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempFileA.path), "Completed share must purge temp file")
+        XCTAssertFalse(session.includeLocation, "Completed share must reset Location included back to Location removed")
+
+        // 5. Discarding a retained Share Copy ("Done (Discard Temp Copy)") also purges temp file and resets `includeLocation` to `false`.
+        session.toggleIncludeLocation()
+        XCTAssertTrue(session.includeLocation)
+        let itemB = ReadyShareCopyItem(
+            assetID: "vid-share-2",
+            title: "Clip 2",
+            fileURL: tempFileB,
+            outputBytes: 9_100_000,
+            targetCapBytes: 10_000_000,
+            preset: .chat10MB,
+            codec: .hevc,
+            includeLocation: session.includeLocation,
+            wasTrimmed: false
+        )
+        let reqB = session.presentReadyCopy(itemB)
+        session.handleShareCompletion(itemID: itemB.id, completed: false, requestToken: reqB.token)
+        XCTAssertEqual(session.readyItem, itemB)
+        session.discardReadyCopy()
+        XCTAssertNil(session.readyItem)
+        XCTAssertNil(session.activeRequest)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempFileB.path), "Discard must purge temp file")
+        XCTAssertFalse(session.includeLocation, "Discard must reset Location included back to Location removed")
+    }
+
+    func testR1v2ErrorBannerRetryTargetRoutesStrictlyWithoutCrossWorkflowPollution() {
+        let olderFailedLibraryIDs = ["vid-library-failed-1"]
+        let latestShareCopyID = "vid-share-failed-2"
+
+        // 1. When a Share Copy failure occurs AFTER an older Save & Free Space failure still sits in the queue,
+        //    Retry MUST route strictly to `.retryShareCopy(videoID:)` and NEVER re-queue the library job into Photos!
+        XCTAssertTrue(
+            SafetyGuards.canRetryErrorBanner(
+                target: .shareCopy(videoID: latestShareCopyID),
+                hasFailedQueueItems: true,
+                retryableShareCopyAssetID: latestShareCopyID
+            )
+        )
+        XCTAssertEqual(
+            SafetyGuards.resolveErrorBannerRetry(
+                target: .shareCopy(videoID: latestShareCopyID),
+                failedQueueIDs: olderFailedLibraryIDs,
+                retryableShareCopyAssetID: latestShareCopyID
+            ),
+            .retryShareCopy(videoID: latestShareCopyID)
+        )
+
+        // 2. Conversely, when a Save & Free Space batch queue failure is the active banner target,
+        //    Retry MUST route strictly to `.retryBatchQueue` and NEVER re-run a Share Copy context.
+        XCTAssertTrue(
+            SafetyGuards.canRetryErrorBanner(
+                target: .batchQueue,
+                hasFailedQueueItems: true,
+                retryableShareCopyAssetID: latestShareCopyID
+            )
+        )
+        XCTAssertEqual(
+            SafetyGuards.resolveErrorBannerRetry(
+                target: .batchQueue,
+                failedQueueIDs: olderFailedLibraryIDs,
+                retryableShareCopyAssetID: latestShareCopyID
+            ),
+            .retryBatchQueue(itemIDs: olderFailedLibraryIDs)
+        )
+
+        // 3. Non-retryable banners (`.none`) MUST NOT show Retry even when older failures exist in queue/state.
+        XCTAssertFalse(
+            SafetyGuards.canRetryErrorBanner(
+                target: .none,
+                hasFailedQueueItems: true,
+                retryableShareCopyAssetID: latestShareCopyID
+            )
+        )
+        XCTAssertEqual(
+            SafetyGuards.resolveErrorBannerRetry(
+                target: .none,
+                failedQueueIDs: olderFailedLibraryIDs,
+                retryableShareCopyAssetID: latestShareCopyID
+            ),
+            .none
+        )
+
+        // 4. Mismatched Share Copy videoID fails closed to `.none`.
+        XCTAssertFalse(
+            SafetyGuards.canRetryErrorBanner(
+                target: .shareCopy(videoID: "other-id"),
+                hasFailedQueueItems: true,
+                retryableShareCopyAssetID: latestShareCopyID
+            )
+        )
+    }
+
+    func testR1v2ShareCopyUnderCapCannotFitAndExceededCapBothOpenTrimSheetWithoutBalanced1080p() {
+        // Case 1: 9 MB (already under 10,000,000 B cap!), 6-minute (360s) clip with audio under `Chat 10 MB`.
+        // Must NOT skip `.cannotFit` feasibility check — must open TrimRequiredSheet clamped to 343s with only `[.email25MB]`.
+        let underCapLongEval = SafetyGuards.evaluateShareCopyFeasibility(
+            preset: .chat10MB,
+            knownByteSize: 9_000_000,
+            durationSeconds: 360.0,
+            hasAudio: true,
+            trimRange: nil
+        )
+        guard case let .presentTrimSheet(maxDur1, cap1, switches1, exceeded1) = underCapLongEval else {
+            return XCTFail("Expected 9 MB, 6-min Share Copy clip to trigger TrimRequiredSheet, got \(underCapLongEval)")
+        }
+        XCTAssertEqual(maxDur1, 343.0, accuracy: 1.0)
+        XCTAssertEqual(cap1, 10_000_000)
+        XCTAssertEqual(switches1, [.email25MB])
+        XCTAssertFalse(switches1.contains(.balanced1080p))
+        XCTAssertNil(exceeded1)
+
+        // Once trimmed to 300s (or switched to Email 25 MB), feasibility proceeds cleanly.
+        let trimmedRange = TrimRange(startSeconds: 0, endSeconds: 300, sourceDuration: 360)
+        XCTAssertEqual(
+            SafetyGuards.evaluateShareCopyFeasibility(
+                preset: .chat10MB,
+                knownByteSize: 9_000_000,
+                durationSeconds: 360.0,
+                hasAudio: true,
+                trimRange: trimmedRange
+            ),
+            .proceed
+        )
+        XCTAssertEqual(
+            SafetyGuards.evaluateShareCopyFeasibility(
+                preset: .email25MB,
+                knownByteSize: 9_000_000,
+                durationSeconds: 360.0,
+                hasAudio: true,
+                trimRange: nil
+            ),
+            .proceed
+        )
+
+        // Case 2: Post-encode VBR `.exceededCap` in Share Copy (`Chat 10 MB` and `Email 25 MB`) opens TrimRequiredSheet
+        // with a strictly shorter maxDurationSeconds (< attemptedDuration), never a dead-end Retry loop and never `Balanced 1080p`.
+        let exceededChatEval = SafetyGuards.evaluateShareCopyExceededCap(
+            preset: .chat10MB,
+            sourceDurationSeconds: 120.0,
+            attemptedDurationSeconds: 100.0,
+            hasAudio: true,
+            actualBytes: 11_500_000,
+            targetCapBytes: 10_000_000
+        )
+        guard case let .presentTrimSheet(maxDur2, cap2, switches2, exceeded2) = exceededChatEval else {
+            return XCTFail("Expected Share Copy .exceededCap to open TrimRequiredSheet, got \(exceededChatEval)")
+        }
+        XCTAssertLessThan(maxDur2, 100.0)
+        XCTAssertEqual(maxDur2, 80.0, accuracy: 1.0)
+        XCTAssertEqual(cap2, 10_000_000)
+        XCTAssertEqual(switches2, [.email25MB])
+        XCTAssertFalse(switches2.contains(.balanced1080p))
+        XCTAssertEqual(exceeded2, 11_500_000)
+
+        let exceededEmailEval = SafetyGuards.evaluateShareCopyExceededCap(
+            preset: .email25MB,
+            sourceDurationSeconds: 240.0,
+            attemptedDurationSeconds: 200.0,
+            hasAudio: true,
+            actualBytes: 27_600_000,
+            targetCapBytes: 25_000_000
+        )
+        guard case let .presentTrimSheet(maxDur3, cap3, switches3, exceeded3) = exceededEmailEval else {
+            return XCTFail("Expected Email 25 MB Share Copy .exceededCap to open TrimRequiredSheet")
+        }
+        XCTAssertLessThan(maxDur3, 200.0)
+        XCTAssertEqual(cap3, 25_000_000)
+        XCTAssertEqual(switches3, [])
+        XCTAssertEqual(exceeded3, 27_600_000)
+    }
+
+    func testR1v2DiagnosticSanitizerScrubsQuotedSpacedAndBareMediaFilenamesAndLogsSafeNSError() {
+        // 1. Exact review cases: curly-quoted filename with apostrophe contraction + Unix path containing spaces.
+        let cocoaStyle = "The file “IMG_4821.MOV” couldn’t be opened because there is no such file."
+        let scrubbedCocoa = SafetyGuards.sanitizeDiagnosticText(cocoaStyle)
+        XCTAssertFalse(scrubbedCocoa.contains("IMG_4821"))
+        XCTAssertFalse(scrubbedCocoa.lowercased().contains(".mov"))
+        XCTAssertTrue(scrubbedCocoa.contains("couldn’t"), "Apostrophe contraction must not be mangled: \(scrubbedCocoa)")
+
+        let spacedUnixPath = "/private/var/mobile/Trip to Doctor.mov"
+        let scrubbedSpacedPath = SafetyGuards.sanitizeDiagnosticText(spacedUnixPath)
+        XCTAssertEqual(scrubbedSpacedPath, "<local-path>")
+        XCTAssertFalse(scrubbedSpacedPath.contains("Trip"))
+        XCTAssertFalse(scrubbedSpacedPath.contains("Doctor"))
+
+        let embeddedSpacedPath = "Reader failed opening /private/var/mobile/Trip to Doctor.mov during transcode"
+        let scrubbedEmbedded = SafetyGuards.sanitizeDiagnosticText(embeddedSpacedPath)
+        XCTAssertFalse(scrubbedEmbedded.contains("Trip"))
+        XCTAssertFalse(scrubbedEmbedded.contains("Doctor"))
+        XCTAssertTrue(scrubbedEmbedded.contains("<local-path>"))
+
+        // 2. Straight single/double quotes, curly single quotes, and all 10 bare media extensions.
+        let mixedLeaks = """
+        Could not read "Secret Tax Clip.mp4", 'Doctor's Visit.m4v', ‘Scan_99.HEIC’, \
+        or bare files family.mov clip.mp4 cut.m4v live.heic burst.heif pic.jpg shot.jpeg screen.png neg.dng sensor.raw couldn't finish
+        """
+        let scrubbedMixed = SafetyGuards.sanitizeDiagnosticText(mixedLeaks)
+        for forbidden in [
+            "Secret Tax Clip", "Doctor", "Scan_99", "family", "clip", "cut", "live",
+            "burst", "pic", "shot", "screen", "neg", "sensor",
+            ".mov", ".mp4", ".m4v", ".heic", ".heif", ".jpg", ".jpeg", ".png", ".dng", ".raw",
+        ] {
+            XCTAssertFalse(
+                scrubbedMixed.lowercased().contains(forbidden.lowercased()),
+                "Leaked '\(forbidden)' in sanitized text: \(scrubbedMixed)"
+            )
+        }
+        XCTAssertTrue(scrubbedMixed.contains("couldn't"))
+
+        // 3. Safe NSError domain + code summary never logs raw `localizedDescription` or `NSFilePathErrorKey`.
+        let sensitiveNSError = NSError(
+            domain: NSCocoaErrorDomain,
+            code: 260,
+            userInfo: [
+                NSLocalizedDescriptionKey: "The file “IMG_4821.MOV” couldn’t be opened.",
+                NSFilePathErrorKey: "/private/var/mobile/Trip to Doctor.mov",
+            ]
+        )
+        let summary = SafetyGuards.diagnosticSummary(for: sensitiveNSError)
+        XCTAssertEqual(summary, "NSError(domain: \(NSCocoaErrorDomain), code: 260)")
+        XCTAssertFalse(summary.contains("IMG_4821"))
+        XCTAssertFalse(summary.contains("Doctor"))
+    }
+
+    func testR1v2ShareCopySecondGPSCheckFailsClosedOnMetadataReadError() async throws {
+        // 1. Corrupt non-video file on disk causes AVURLAsset metadata loading to throw -> MUST mark `locationMetadataReadFailed`
+        //    and fail closed instead of treating error as "no location"!
+        let corruptURL = tempDir.appendingPathComponent("corrupt-non-video.mov")
+        try Data("not-a-valid-quicktime-or-mp4-container-header-bytes".utf8).write(to: corruptURL, options: .atomic)
+
+        let inspected = await VideoCompressionEngine.inspectShareCopyTempFile(at: corruptURL)
+        XCTAssertTrue(inspected.existsLocally)
+        XCTAssertTrue(inspected.locationMetadataReadFailed, "Metadata read error must be recorded rather than defaulted to false")
+
+        let verifyRemoved = await VideoCompressionEngine.verifyShareCopyTempFile(
+            at: corruptURL,
+            assetID: "vid-corrupt",
+            sourceDurationSeconds: 5.0,
+            sourceAudioTrackCount: 0,
+            sourceHasLocation: true,
+            targetCapBytes: 10_000_000,
+            includeLocation: false
+        )
+        guard case let .failed(removedReasons) = verifyRemoved else {
+            return XCTFail("Expected unreadable metadata file to fail closed when includeLocation == false")
+        }
+        XCTAssertTrue(removedReasons.contains(.unexpectedLocationRetained))
+
+        // 2. Pure PostSaveVerifier check: even if playability/duration/size/tracks all passed, `locationMetadataReadFailed == true`
+        //    MUST fail closed for BOTH `includeLocation == false` AND `includeLocation == true`!
+        let unreadMetaTemp = ShareCopyTempDescriptor(
+            existsLocally: true,
+            isPlayable: true,
+            outputBytes: 4_200_000,
+            durationSeconds: 10.0,
+            videoTrackCount: 1,
+            playableAudioTrackCount: 1,
+            hasLocationMetadata: false,
+            locationMetadataReadFailed: true
+        )
+        let outcomeWhenRemovingGPS = PostSaveVerifier.verifyShareCopy(
+            assetID: "vid-gps-fail-closed",
+            sourceDurationSeconds: 10.0,
+            sourceAudioTrackCount: 1,
+            sourceHasLocation: true,
+            temp: unreadMetaTemp,
+            targetCapBytes: 10_000_000,
+            includeLocation: false
+        )
+        XCTAssertEqual(outcomeWhenRemovingGPS, .failed(reasons: [.unexpectedLocationRetained]))
+
+        let outcomeWhenIncludingGPS = PostSaveVerifier.verifyShareCopy(
+            assetID: "vid-gps-fail-closed",
+            sourceDurationSeconds: 10.0,
+            sourceAudioTrackCount: 1,
+            sourceHasLocation: false,
+            temp: unreadMetaTemp,
+            targetCapBytes: 10_000_000,
+            includeLocation: true
+        )
+        XCTAssertEqual(outcomeWhenIncludingGPS, .failed(reasons: [.locationMismatch]))
+    }
+
+    func testR1v2IndependentWorkflowPresetsPreserveSaveAndFreeSpacePresetAcrossShareCopyVisit() {
+        var presets = WorkflowPresetSelection()
+        XCTAssertEqual(presets.intent, .saveAndFreeSpace)
+        XCTAssertEqual(presets.activePreset, .balanced1080p)
+
+        // Switch to Share Copy -> defaults to Chat 10 MB without clobbering Save & Free Space's Balanced 1080p.
+        presets.setIntent(.shareCopy)
+        XCTAssertEqual(presets.activePreset, .chat10MB)
+        XCTAssertEqual(presets.saveAndFreeSpacePreset, .balanced1080p)
+
+        // Change Share Copy preset to Email 25 MB, then return to Save & Free Space -> Balanced 1080p is intact!
+        presets.activePreset = .email25MB
+        XCTAssertEqual(presets.shareCopyPreset, .email25MB)
+        presets.setIntent(.saveAndFreeSpace)
+        XCTAssertEqual(presets.activePreset, .balanced1080p)
+
+        // Change Save & Free Space preset to Max Save 720p, visit Share Copy (still Email 25 MB), and return (still Max Save 720p).
+        presets.activePreset = .maxSave720p
+        presets.setIntent(.shareCopy)
+        XCTAssertEqual(presets.activePreset, .email25MB)
+        presets.setIntent(.saveAndFreeSpace)
+        XCTAssertEqual(presets.activePreset, .maxSave720p)
+    }
 }

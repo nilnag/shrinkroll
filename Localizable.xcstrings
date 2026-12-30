@@ -1,6 +1,9 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "100% On-Device Storage & Processing": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "100% On-Device Storage & Processing" } } }
+    },
     "Action Needed": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Action Needed" } } }
     },
@@ -9,6 +12,9 @@
     },
     "Allow Photos Access": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Allow Photos Access" } } }
+    },
+    "Available after App Store launch": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Available after App Store launch" } } }
     },
     "Back to Verification": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Back to Verification" } } }
@@ -52,6 +58,18 @@
     "Continue & Compress": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Continue & Compress" } } }
     },
+    "Continue & Share Copy": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Continue & Share Copy" } } }
+    },
+    "Copy Technical Details": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Copy Technical Details" } } }
+    },
+    "Data Export & Metadata Preservation": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Data Export & Metadata Preservation" } } }
+    },
+    "Data Export & Portability": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Data Export & Portability" } } }
+    },
     "Data Not Collected": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Data Not Collected" } } }
     },
@@ -76,8 +94,20 @@
     "Done": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Done" } } }
     },
+    "Done (Discard Temp Copy)": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Done (Discard Temp Copy)" } } }
+    },
+    "GitHub Issues": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "GitHub Issues" } } }
+    },
+    "Glovebook": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Glovebook" } } }
+    },
     "I Emptied Recently Deleted": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "I Emptied Recently Deleted" } } }
+    },
+    "Include Location": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Include Location" } } }
     },
     "Interrupted Compression": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Interrupted Compression" } } }
@@ -94,6 +124,9 @@
     "Keep Both (Recommended)": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Keep Both (Recommended)" } } }
     },
+    "Keep This One": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Keep This One" } } }
+    },
     "Keeper": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Keeper" } } }
     },
@@ -106,17 +139,35 @@
     "Limited Photos Access": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Limited Photos Access" } } }
     },
+    "Location included": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Location included" } } }
+    },
+    "Location removed": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Location removed" } } }
+    },
     "Metadata Preservation": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Metadata Preservation" } } }
     },
     "More Apps by Nil Nag": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "More Apps by Nil Nag" } } }
     },
+    "Move Full Original to Recently Deleted": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Move Full Original to Recently Deleted" } } }
+    },
     "Move Original to Recently Deleted": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Move Original to Recently Deleted" } } }
     },
+    "Nil Nag Studio": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Nil Nag Studio" } } }
+    },
     "Open Settings": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Open Settings" } } }
+    },
+    "Open Source & Support": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Open Source & Support" } } }
+    },
+    "Original": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Original" } } }
     },
     "Original Already Removed": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Original Already Removed" } } }
@@ -132,6 +183,9 @@
     },
     "Pending until Recently Deleted is emptied": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Pending until Recently Deleted is emptied" } } }
+    },
+    "Permanently Lose Trimmed-Out Footage?": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Permanently Lose Trimmed-Out Footage?" } } }
     },
     "Photo Compression Details": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Photo Compression Details" } } }
@@ -154,11 +208,20 @@
     "Privacy Policy": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Privacy Policy" } } }
     },
+    "Privacy Summary": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Privacy Summary" } } }
+    },
+    "Private Vulnerability Reporting": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Private Vulnerability Reporting" } } }
+    },
     "Queue": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Queue" } } }
     },
     "Queue Selected": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Queue Selected" } } }
+    },
+    "Queued": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Queued" } } }
     },
     "Queued Photo": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Queued Photo" } } }
@@ -172,14 +235,23 @@
     "Re-Verify & Review": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Re-Verify & Review" } } }
     },
+    "Ready to share": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Ready to share" } } }
+    },
     "Recently Deleted Notice": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Recently Deleted Notice" } } }
     },
     "Recover Saved Items": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Recover Saved Items" } } }
     },
+    "Remove Location": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Remove Location" } } }
+    },
     "Resume": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Resume" } } }
+    },
+    "Retry": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Retry" } } }
     },
     "Retry From Start": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Retry From Start" } } }
@@ -198,6 +270,12 @@
     },
     "Review Verified Copy": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Review Verified Copy" } } }
+    },
+    "Save & Free Space": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Save & Free Space" } } }
+    },
+    "Saved Copy": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Saved Copy" } } }
     },
     "Scan": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Scan" } } }
@@ -220,6 +298,15 @@
     "Settings & Trust": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Settings & Trust" } } }
     },
+    "Share Again": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Share Again" } } }
+    },
+    "Share Copy": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Share Copy" } } }
+    },
+    "Share Copy Paused": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Share Copy Paused" } } }
+    },
     "Shrink": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Shrink" } } }
     },
@@ -241,14 +328,26 @@
     "Storage Savings": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Storage Savings" } } }
     },
+    "Storage Savings & On-Device Status": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Storage Savings & On-Device Status" } } }
+    },
     "Support Documentation": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Support Documentation" } } }
     },
     "Switch to Balanced 1080p Instead": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Switch to Balanced 1080p Instead" } } }
     },
+    "Switch to Email 25 MB": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Switch to Email 25 MB" } } }
+    },
+    "Technical Details": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Technical Details" } } }
+    },
     "Triage": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Triage" } } }
+    },
+    "Trim to Fit": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Trim to Fit" } } }
     },
     "Trim to Fit Cap": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Trim to Fit Cap" } } }
@@ -261,6 +360,9 @@
     },
     "Verify Copy": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Verify Copy" } } }
+    },
+    "Video Workflow": {
+      "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Video Workflow" } } }
     },
     "Videos": {
       "localizations": { "en": { "stringUnit": { "state": "translated", "value": "Videos" } } }

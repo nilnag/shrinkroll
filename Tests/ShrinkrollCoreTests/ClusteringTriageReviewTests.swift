@@ -300,6 +300,26 @@ final class ClusteringTriageReviewTests: XCTestCase {
         XCTAssertEqual(decodedDecision, .queueForRecentlyDeleted)
     }
 
+    func testClearQueuedDecisionUnqueuesNewKeeperAndPreventsUndoFromRequeuing() {
+        var model = SwipeTriageModel(items: [
+            TriageItem(id: "A", monthKey: "2026-12", byteSize: 4_000_000, isScreenshot: false),
+            TriageItem(id: "B", monthKey: "2026-12", byteSize: 3_800_000, isScreenshot: false),
+        ])
+        _ = model.perform(.queueForRecentlyDeleted, for: "A")
+        _ = model.perform(.queueForRecentlyDeleted, for: "B")
+        XCTAssertEqual(model.queuedAssetIDs, ["A", "B"])
+
+        model.clearQueuedDecision(for: "A")
+        XCTAssertNil(model.decisions["A"])
+        XCTAssertEqual(model.queuedAssetIDs, ["B"])
+
+        // Undo unqueues B and must never re-queue A after A was promoted to keeper.
+        _ = model.perform(.undo)
+        XCTAssertEqual(model.queuedAssetIDs, [])
+        XCTAssertEqual(model.perform(.undo), "Nothing to undo.")
+        XCTAssertNil(model.decisions["A"])
+    }
+
     // MARK: - ReviewPromptPolicy
 
     func testReviewPromptPolicyAllowsAtAndAboveMinimumInProduction() {

@@ -1,31 +1,84 @@
+/* Take C Dual-Firing Clay — Shrinkroll Project Pages (Zero-JS, Zero external assets) */
 :root {
-  --bg: #f1f5f7;
-  --card: #fafcfd;
-  --tint: #e4ebf0;
-  --border: #c5d1d9;
-  --ink: #151d24;
-  --muted: #3f4f5c;
-  --accent: #1f4e68;
-  --accent-hover: #173a4e;
-  --pine: #205a42;
-  --accent-ink: #ffffff;
-  --selection-bg: rgba(31, 78, 104, 0.18);
+  --bg: #F3EAE0;
+  --card: #E8DDD0;
+  --tint: #DDD0C0;
+  --border: #CBBBA8;
+  --ink: #1B1512;
+  --muted: #544840;
+  --accent: #8C3B08;
+  --accent-hover: #6E2D05;
+  --accent-ink: #FFF9F2;
+  --jade: #0D5E43;
+  --pine: #0D5E43;
+  --caution: #754300;
+  --danger: #9C1E19;
+  --slab-catchlight: rgba(255, 250, 242, 0.78);
+  --slab-crease: rgba(42, 28, 18, 0.14);
+  --well-top-crease: rgba(42, 28, 18, 0.20);
+  --well-bottom-lip: rgba(255, 250, 242, 0.68);
+  --selection-bg: rgba(140, 59, 8, 0.18);
   color-scheme: light dark;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #10151a;
-    --card: #181f26;
-    --tint: #212b35;
-    --border: #2c3945;
-    --ink: #f1eee8;
-    --muted: #a8b3bd;
-    --accent: #7ab3d4;
-    --accent-hover: #9bc8e2;
-    --pine: #7ac4a1;
-    --accent-ink: #10151a;
-    --selection-bg: rgba(122, 179, 212, 0.28);
+    --bg: #171412;
+    --card: #221D19;
+    --tint: #110E0D;
+    --border: #2E2722;
+    --ink: #F4EFE8;
+    --muted: #B5AAA0;
+    --accent: #E89B54;
+    --accent-hover: #F2AE6F;
+    --accent-ink: #171412;
+    --jade: #53CFA0;
+    --pine: #53CFA0;
+    --caution: #F0BC54;
+    --danger: #FF857D;
+    --slab-catchlight: rgba(244, 239, 232, 0.08);
+    --slab-crease: rgba(7, 5, 4, 0.65);
+    --well-top-crease: rgba(5, 4, 3, 0.78);
+    --well-bottom-lip: rgba(244, 239, 232, 0.06);
+    --selection-bg: rgba(232, 155, 84, 0.26);
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --bg: #FFFFFF;
+    --card: #F6F1EB;
+    --tint: #F6F1EB;
+    --border: #3A302A;
+    --ink: #0A0706;
+    --muted: #3A302A;
+    --accent: #6B2800;
+    --accent-hover: #4D1C00;
+    --accent-ink: #FFFFFF;
+    --jade: #064A33;
+    --pine: #064A33;
+    --caution: #593100;
+    --danger: #7A100C;
+    --selection-bg: rgba(107, 40, 0, 0.20);
+  }
+}
+
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root {
+    --bg: #080706;
+    --card: #12100E;
+    --tint: #12100E;
+    --border: #B5AAA0;
+    --ink: #FFFFFF;
+    --muted: #D8CFC7;
+    --accent: #FFB673;
+    --accent-hover: #FFC996;
+    --accent-ink: #080706;
+    --jade: #6EEBB8;
+    --pine: #6EEBB8;
+    --caution: #FFD170;
+    --danger: #FFA39E;
+    --selection-bg: rgba(255, 182, 115, 0.28);
   }
 }
 
@@ -57,7 +110,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Helvetica, Arial, sans-serif;
+  font-family: "Work Sans", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Helvetica, Arial, sans-serif;
   line-height: 1.62;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -122,16 +175,17 @@ body {
   min-height: 44px;
   color: var(--ink);
   text-decoration: none;
-  font-family: Georgia, "New York", "Iowan Old Style", "Times New Roman", serif;
+  font-family: "Epilogue", -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Helvetica, Arial, sans-serif;
   font-size: 1.25rem;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
 }
 
 .brand img {
   width: 30px;
   height: 30px;
   border-radius: 7px;
+  border: 1px solid var(--border);
   display: block;
 }
 
@@ -153,7 +207,7 @@ body {
   text-decoration: none;
   font-size: 0.94rem;
   font-weight: 500;
-  text-underline-offset: 5px;
+  text-underline-offset: 6px;
 }
 
 .nav-links a:hover,
@@ -165,7 +219,7 @@ body {
 }
 
 h1, h2, h3 {
-  font-family: Georgia, "New York", "Iowan Old Style", "Times New Roman", serif;
+  font-family: "Epilogue", -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Helvetica, Arial, sans-serif;
   color: var(--ink);
   letter-spacing: -0.025em;
   text-wrap: balance;
@@ -184,7 +238,7 @@ h2 {
 }
 
 h3 {
-  font-size: 1.12rem;
+  font-size: 1.14rem;
   margin: 24px 0 8px;
   letter-spacing: -0.015em;
 }
@@ -201,6 +255,7 @@ code {
   padding: 1px 6px;
   border-radius: 5px;
   border: 1px solid var(--border);
+  overflow-wrap: anywhere;
 }
 
 .lead {
@@ -239,13 +294,16 @@ a:hover {
   min-height: 44px;
   min-width: 44px;
   padding: 10px 20px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--accent);
   color: var(--accent-ink);
   font-weight: 600;
   font-size: 0.96rem;
   text-decoration: none;
   border: 1px solid var(--accent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 2px 6px -1px var(--slab-crease);
   transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -256,9 +314,12 @@ a:hover {
 }
 
 .button-secondary {
-  background: transparent;
+  background: var(--card);
   color: var(--ink);
   border: 1px solid var(--border);
+  box-shadow:
+    inset 0 1px 0 var(--slab-catchlight),
+    0 2px 5px -1px var(--slab-crease);
 }
 
 .button-secondary:hover {
@@ -270,9 +331,9 @@ a:hover {
 .meta-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 18px;
-  font-size: 0.92rem;
-  color: var(--muted);
+  gap: 8px 14px;
+  font-size: 0.9rem;
+  color: var(--ink);
   margin: 18px 0 0;
   font-variant-numeric: tabular-nums;
 }
@@ -281,14 +342,22 @@ a:hover {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  background: var(--tint);
+  border: 1px solid var(--border);
+  box-shadow:
+    inset 1px 1px 2px var(--well-top-crease),
+    0 1px 0 var(--well-bottom-lip);
+  font-weight: 500;
 }
 
 .meta-strip span::before {
   content: "";
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--pine);
+  background: var(--jade);
 }
 
 .gallery-grid {
@@ -302,11 +371,15 @@ a:hover {
   margin: 0;
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 10px;
   padding: 14px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  box-shadow:
+    inset 0 1px 0 var(--slab-catchlight),
+    0 2px 5px rgba(27, 21, 18, 0.08),
+    0 8px 18px -6px var(--slab-crease);
 }
 
 .shot-card img {
@@ -334,10 +407,13 @@ a:hover {
   color: var(--muted);
   background: var(--tint);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 8px;
   padding: 14px 16px;
   margin: 16px 0 28px;
   max-width: none;
+  box-shadow:
+    inset 1px 1px 2px var(--well-top-crease),
+    0 1px 0 var(--well-bottom-lip);
 }
 
 .panel-grid {
@@ -350,8 +426,12 @@ a:hover {
 .panel {
   background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 10px;
   padding: 20px 22px;
+  box-shadow:
+    inset 0 1px 0 var(--slab-catchlight),
+    0 2px 5px rgba(27, 21, 18, 0.08),
+    0 8px 18px -6px var(--slab-crease);
 }
 
 .panel h3 {
@@ -368,7 +448,10 @@ a:hover {
   padding: 22px 24px;
   background: var(--tint);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 10px;
+  box-shadow:
+    inset 1px 1px 2px var(--well-top-crease),
+    0 1px 0 var(--well-bottom-lip);
 }
 
 .callout h2,
@@ -388,6 +471,10 @@ a:hover {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--card);
+  box-shadow:
+    inset 0 1px 0 var(--slab-catchlight),
+    0 2px 5px rgba(27, 21, 18, 0.08),
+    0 8px 18px -6px var(--slab-crease);
 }
 
 table {
@@ -420,15 +507,18 @@ tr:last-child td {
   display: inline-block;
   font-size: 0.78rem;
   font-weight: 700;
-  padding: 2px 8px;
-  border-radius: 999px;
+  padding: 3px 9px;
+  border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--tint);
   white-space: nowrap;
+  box-shadow:
+    inset 1px 1px 2px var(--well-top-crease),
+    0 1px 0 var(--well-bottom-lip);
 }
 
 .badge-ok {
-  color: var(--pine);
+  color: var(--jade);
 }
 
 .badge-note {
@@ -513,6 +603,34 @@ tr:last-child td {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
+}
+
+@media (prefers-contrast: more) {
+  .button,
+  .button-secondary,
+  .meta-strip span,
+  .shot-card,
+  .note-bar,
+  .panel,
+  .callout,
+  .table-wrap,
+  .badge-ok,
+  .badge-note {
+    box-shadow: none;
+  }
+
+  .button-secondary,
+  .meta-strip span,
+  .shot-card,
+  .note-bar,
+  .panel,
+  .callout,
+  .table-wrap,
+  .badge-ok,
+  .badge-note,
+  code {
+    border-width: 1.5px;
+  }
 }
 
 @media (max-width: 640px) {

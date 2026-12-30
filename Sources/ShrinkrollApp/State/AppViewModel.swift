@@ -22,18 +22,39 @@ final class AppViewModel {
     var triageModel = SwipeTriageModel()
     var queue = BatchQueueStateMachine()
     var ledger = SavingsLedger()
-    var selectedPreset: CompressionPreset = .balanced1080p
+    var workflowPresets = WorkflowPresetSelection()
+    var shareCopySession = ShareCopySessionState()
+    var selectedVideoIntent: VideoCompressionIntent {
+        get { workflowPresets.intent }
+        set { workflowPresets.setIntent(newValue) }
+    }
+    var selectedPreset: CompressionPreset {
+        get { workflowPresets.activePreset }
+        set { workflowPresets.activePreset = newValue }
+    }
+    var shareCopyIncludeLocation: Bool {
+        get { shareCopySession.includeLocation }
+        set { shareCopySession.includeLocation = newValue }
+    }
+    var readyShareCopy: ReadyShareCopyItem? { shareCopySession.readyItem }
+    var activeShareSheetRequest: ShareSheetPresentationRequest? { shareCopySession.activeRequest }
+    var interruptedShareCopy: InterruptedShareCopyContext?
     var defaultCodec: VideoCodec { didSet { defaults.set(defaultCodec.rawValue, forKey: Self.codecKey) } }
     var preserveGPS: Bool { didSet { defaults.set(preserveGPS, forKey: Self.gpsKey) } }
     var activeProgress: Double = 0
     var activeStatusMessage: String?
     var lowPowerOrThermalNotice: String?
-    var lastErrorMessage: String?
+    private(set) var lastErrorMessage: String?
+    private(set) var lastTechnicalErrorDetails: [String] = []
+    private(set) var errorBannerRetryTarget: ErrorBannerRetryTarget = .none
     var activeEncodingAssetID: String?
     var isEncoding = false
     var isCancelling = false
     var isDecisionInFlight = false
     var isDemoMode = false
+    #if DEBUG
+    var demoScrollVideosToBottom = false
+    #endif
     var isLoadingLibrary = false
     var isScanningSimilar = false
     var isCheckingConfirmationNetwork = false
@@ -77,6 +98,8 @@ final class AppViewModel {
     @ObservationIgnored var bulkDuplicateKeeperByID: [String: String] = [:]
     @ObservationIgnored var nonDurableSavedIDs: Set<String> = []
     @ObservationIgnored var libraryLoadGeneration: UInt64 = 0
+    @ObservationIgnored var inFlightShareCopy: InterruptedShareCopyContext?
+    @ObservationIgnored var retryableShareCopyFailure: InterruptedShareCopyContext?
 
     init(
         photoLibrary: PhotoLibraryActor = PhotoLibraryActor(), videoEngine: VideoCompressionEngine = VideoCompressionEngine(),
@@ -91,19 +114,37 @@ final class AppViewModel {
         self.preserveGPS = defaults.object(forKey: Self.gpsKey) as? Bool ?? true
         #if DEBUG
         if ProcessInfo.processInfo.environment["SHRINKROLL_DEMO_MODE"] == "1" {
-            let snap = DemoFixtures.makeSnapshot(screen: ProcessInfo.processInfo.environment["SHRINKROLL_DEMO_SCREEN"], captionOSAvailable: isCaptionVerificationAvailable)
+            let demoScreen = ProcessInfo.processInfo.environment["SHRINKROLL_DEMO_SCREEN"]
+            let scrollBottom = ProcessInfo.processInfo.environment["SHRINKROLL_DEMO_SCROLL_BOTTOM"] == "1"
+            let snap = DemoFixtures.makeSnapshot(
+                screen: demoScreen,
+                scrollBottom: scrollBottom,
+                captionOSAvailable: isCaptionVerificationAvailable
+            )
             isDemoMode = true; authState = .authorized; videos = snap.videos; photos = snap.photos; similarGroups = snap.similarGroups
             ledger = snap.ledger; activeTab = snap.activeTab; selectedPhotosSegment = snap.photosSegment; activeSheet = snap.activeSheet
+            if demoScreen == "share_sheet" {
+                workflowPresets.setIntent(.shareCopy)
+                workflowPresets.setPreset(.chat10MB, for: .shareCopy)
+                demoScrollVideosToBottom = scrollBottom
+            }
             rebuildTriageModel(from: photos); return
         }
         #endif
         AppSystemHelpers.sweepAbandonedTempFiles()
         let loaded = AppSystemHelpers.loadPersistedQueue(queueStore: queueStore, journal: placeholderJournal, supportDir: support)
         queue = loaded.queue; journalPlaceholders = loaded.placeholders; unpairedJournalEntries = loaded.unpairedJournalEntries
-        if let err = loaded.error { lastErrorMessage = err }
+        if let err = loaded.error {
+            recordUserError(err, technicalDetails: ["queueLoadRecovery"])
+        }
         if loaded.mutated { persistQueue() }
         refreshRecoveryItems()
-        do { ledger = try ledgerStore.load() } catch { lastErrorMessage = "Could not load savings ledger: \(error.localizedDescription)" }
+        do { ledger = try ledgerStore.load() } catch {
+            recordUserError(
+                "Could not load savings ledger: \(error.localizedDescription)",
+                technicalDetails: [SafetyGuards.diagnosticSummary(for: error)]
+            )
+        }
         lowPowerOrThermalNotice = AppSystemHelpers.deviceConditionNotice()
     }
 
@@ -111,6 +152,14 @@ final class AppViewModel {
     var isCaptionVerificationAvailable: Bool { ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 }
     var screenshotPhotos: [PhotoAssetItem] { photos.filter(\.isScreenshot) }
     var interruptedRestartItems: [QueueItemRecord] { queue.orderedItems.filter { switch $0.state { case .interruptedForRestart, .queued: true; default: false } } }
+    var failedQueueItems: [QueueItemRecord] { queue.orderedItems.filter { if case .saveFailed = $0.state { return true }; return false } }
+    var canRetryLastFailure: Bool {
+        SafetyGuards.canRetryErrorBanner(
+            target: errorBannerRetryTarget,
+            hasFailedQueueItems: !failedQueueItems.isEmpty,
+            retryableShareCopyAssetID: retryableShareCopyFailure?.assetID
+        )
+    }
     var pendingDecisionItems: [QueueItemRecord] { queue.orderedItems.filter { switch $0.state { case .readyForDeletePrompt, .verificationFailed: true; default: false } } }
     var activeQueueItems: [QueueItemRecord] { queue.orderedItems.filter { switch $0.state { case .idle, .completed, .deleteDeclined, .saveFailed: false; default: true } } }
     var activeQueueCount: Int { activeQueueItems.count }
@@ -144,11 +193,41 @@ final class AppViewModel {
     }
 
     func bootstrapIfNeeded() async {
-        guard !hasBootstrapped else { return }; hasBootstrapped = true; guard !isDemoMode else { return }
+        guard !hasBootstrapped else { return }
+        hasBootstrapped = true
+        #if DEBUG
+        if isDemoMode {
+            if ProcessInfo.processInfo.environment["SHRINKROLL_DEMO_SCREEN"] == "share_sheet" {
+                await seedDemoShareSheetIfNeeded()
+            }
+            return
+        }
+        #else
+        guard !isDemoMode else { return }
+        #endif
         authState = await photoLibrary.authorizationStatus(); cellularStatus = await photoLibrary.checkCellularStatus()
         lowPowerOrThermalNotice = AppSystemHelpers.deviceConditionNotice(); startLibraryObserverIfNeeded()
         if authState == .authorized || authState == .limited { await reloadMediaLibrary() }
     }
+    #if DEBUG
+    private func seedDemoShareSheetIfNeeded() async {
+        if demoScrollVideosToBottom {
+            try? await Task.sleep(for: .milliseconds(220))
+        }
+        let targetVideo = (demoScrollVideosToBottom ? sortedVideosLargestFirst.last : sortedVideosLargestFirst.first)
+        let assetID = targetVideo?.id ?? "demo-v1"
+        let title = targetVideo.map(videoDisplayTitle) ?? "Coastal Trail 4K HDR"
+        if let item = try? await DemoFixtures.makeVerifiedDemoShareCopyItem(
+            assetID: assetID,
+            title: title,
+            preset: .chat10MB,
+            codec: defaultCodec,
+            includeLocation: false
+        ) {
+            presentVerifiedShareCopy(item)
+        }
+    }
+    #endif
     func requestPhotosAccess() async { guard !isDemoMode else { return }; authState = await photoLibrary.requestAuthorization(); startLibraryObserverIfNeeded(); if authState == .authorized || authState == .limited { await reloadMediaLibrary() } }
     func reloadMediaLibrary() async {
         guard !isDemoMode else { return }
@@ -179,8 +258,16 @@ final class AppViewModel {
         while let next = vc.presentedViewController { vc = next }; PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: vc)
     }
     func openSystemSettings() { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } }
+    func handleAppTermination() {
+        discardReadyShareCopy()
+        AppSystemHelpers.sweepAbandonedTempFiles()
+    }
     func handleScenePhaseChange(_ newPhase: ScenePhase) {
         if newPhase == .background, isEncoding {
+            if let shareCtx = inFlightShareCopy {
+                interruptedShareCopy = shareCtx
+                inFlightShareCopy = nil
+            }
             endBackgroundTaskIfNeeded()
             backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "ShrinkrollCancelEncode") { [weak self] in Task { @MainActor in self?.endBackgroundTaskIfNeeded() } }
             cancelInFlightWork(status: "Paused when app entered background.", endBgTask: true)
@@ -189,15 +276,128 @@ final class AppViewModel {
             Task { @MainActor [weak self] in guard let self else { return }; self.authState = await self.photoLibrary.authorizationStatus(); self.cellularStatus = await self.photoLibrary.checkCellularStatus() }
         }
     }
+    func setVideoIntent(_ intent: VideoCompressionIntent) {
+        workflowPresets.setIntent(intent)
+    }
+    func toggleShareCopyLocation() {
+        shareCopySession.toggleIncludeLocation()
+    }
+    @discardableResult
+    func presentVerifiedShareCopy(_ item: ReadyShareCopyItem) -> ShareSheetPresentationRequest {
+        shareCopySession.presentReadyCopy(item)
+    }
+    func clearActiveShareSheetRequest(matching token: UUID? = nil) {
+        shareCopySession.clearActiveRequest(matching: token)
+    }
+    func handleShareSheetCompletion(itemID: UUID, completed: Bool, requestToken: UUID? = nil) {
+        shareCopySession.handleShareCompletion(
+            itemID: itemID,
+            completed: completed,
+            requestToken: requestToken
+        )
+    }
+    func shareReadyCopyAgain() {
+        guard readyShareCopy != nil else { return }
+        guard shareCopySession.shareAgain() != nil else {
+            recordUserError(
+                "The temporary export file is no longer available. Tap Share Copy to create a fresh export.",
+                technicalDetails: ["shareCopyTempFileMissing"]
+            )
+            return
+        }
+    }
+    func discardReadyShareCopy(resetIncludeLocation: Bool = true) {
+        shareCopySession.discardReadyCopy(resetIncludeLocation: resetIncludeLocation)
+    }
+    func retryInterruptedShareCopy() {
+        guard let ctx = interruptedShareCopy, !isEncoding else { return }
+        interruptedShareCopy = nil
+        clearErrorState()
+        startShareCopyCompression(
+            assetID: ctx.assetID,
+            title: ctx.title,
+            preset: ctx.preset,
+            codec: ctx.codec,
+            includeLocation: ctx.includeLocation,
+            trimRange: ctx.trimRange,
+            allowNetwork: false,
+            confirmedWarnings: ctx.confirmedWarnings,
+            preloadedVideo: ctx.preloadedVideo,
+            resolvedLocalURL: nil,
+            resolvedSourceFingerprint: nil,
+            reviewedRevisionFingerprint: ctx.preloadedVideo?.sourceRevisionFingerprint
+        )
+    }
+    func cancelInterruptedShareCopy() {
+        interruptedShareCopy = nil
+    }
     func eligibility(for video: VideoAssetItem) -> MediaEligibilityResult { var d = video.descriptor; d.isOnCellular = isOnCellular; return MediaEligibility.evaluate(d, codec: defaultCodec) }
     func eligibility(for photo: PhotoAssetItem) -> MediaEligibilityResult { var d = photo.descriptor; d.isOnCellular = isOnCellular; return MediaEligibility.evaluate(d, codec: defaultCodec) }
 
-    func prepareVideoCompression(_ video: VideoAssetItem, trimRange: TrimRange? = nil) {
-        lastErrorMessage = nil
-        if routeExistingQueueRecordIfActive(assetID: video.id) { return }
+    func prepareVideoCompression(
+        _ video: VideoAssetItem,
+        trimRange: TrimRange? = nil,
+        intentOverride: VideoCompressionIntent? = nil,
+        presetOverride: CompressionPreset? = nil,
+        includeLocationOverride: Bool? = nil
+    ) {
+        clearErrorState()
+        let intent = intentOverride ?? selectedVideoIntent
+        let preset = intent.normalizedPreset(presetOverride ?? workflowPresets.preset(for: intent))
+        let effectiveGPS = (intent == .shareCopy) ? (includeLocationOverride ?? shareCopyIncludeLocation) : self.preserveGPS
+
+        if intent == .saveAndFreeSpace, routeExistingQueueRecordIfActive(assetID: video.id) { return }
         let result = eligibility(for: video); guard result.canCompress else { return }
+
+        if intent == .shareCopy {
+            if case let .presentTrimSheet(maxDur, target, _, exceededBytes) = SafetyGuards.evaluateShareCopyFeasibility(
+                preset: preset,
+                knownByteSize: video.knownByteSize,
+                durationSeconds: video.durationSeconds,
+                hasAudio: video.audioTrackCount > 0,
+                trimRange: trimRange
+            ) {
+                activeSheet = .trim(TrimPromptContext(
+                    id: video.id, title: videoDisplayTitle(video),
+                    intent: .shareCopy,
+                    sourceDuration: video.durationSeconds, maxDurationSeconds: maxDur,
+                    targetCapBytes: target, preset: preset,
+                    codec: defaultCodec, preserveGPS: effectiveGPS,
+                    resolvedVideo: video,
+                    exceededActualBytes: exceededBytes
+                ))
+                return
+            }
+            let shareWarnings = result.warnings.filter { $0 != .editedOriginalWillBeReplaced && $0 != .rawPlusJpegPair }
+            if !shareWarnings.isEmpty {
+                activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
+                    id: video.id, title: videoDisplayTitle(video), kind: .video,
+                    intent: .shareCopy,
+                    preset: preset, codec: defaultCodec, preserveGPS: effectiveGPS,
+                    originalBytes: video.knownByteSize, warnings: shareWarnings, trimRange: trimRange,
+                    reviewedRevisionFingerprint: video.sourceRevisionFingerprint
+                ))
+                return
+            }
+            startShareCopyCompression(
+                assetID: video.id,
+                title: videoDisplayTitle(video),
+                preset: preset,
+                codec: defaultCodec,
+                includeLocation: effectiveGPS,
+                trimRange: trimRange,
+                allowNetwork: false,
+                confirmedWarnings: [],
+                preloadedVideo: video,
+                resolvedLocalURL: nil,
+                resolvedSourceFingerprint: nil,
+                reviewedRevisionFingerprint: video.sourceRevisionFingerprint
+            )
+            return
+        }
+
         switch SafetyGuards.evaluateCapRequirement(
-            preset: selectedPreset,
+            preset: preset,
             knownByteSize: video.knownByteSize,
             durationSeconds: video.durationSeconds,
             hasAudio: video.audioTrackCount > 0,
@@ -206,13 +406,18 @@ final class AppViewModel {
         case .proceed:
             break
         case .alreadyWithinCap:
-            lastErrorMessage = "This video is already within the \(selectedPreset.displayName) cap."; return
+            recordUserError(
+                "This video is already within the \(preset.displayName) cap.",
+                technicalDetails: ["alreadyWithinCap(preset: \(preset.rawValue))"]
+            )
+            return
         case let .requiresTrim(maxDur, target):
             activeSheet = .trim(TrimPromptContext(
                 id: video.id, title: videoDisplayTitle(video),
+                intent: .saveAndFreeSpace,
                 sourceDuration: video.durationSeconds, maxDurationSeconds: maxDur,
-                targetCapBytes: target, preset: selectedPreset,
-                codec: defaultCodec, preserveGPS: preserveGPS,
+                targetCapBytes: target, preset: preset,
+                codec: defaultCodec, preserveGPS: effectiveGPS,
                 resolvedVideo: video
             )); return
         }
@@ -220,13 +425,14 @@ final class AppViewModel {
         if !warnings.isEmpty {
             activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
                 id: video.id, title: videoDisplayTitle(video), kind: .video,
-                preset: selectedPreset, codec: defaultCodec, preserveGPS: self.preserveGPS,
+                intent: .saveAndFreeSpace,
+                preset: preset, codec: defaultCodec, preserveGPS: effectiveGPS,
                 originalBytes: video.knownByteSize, warnings: warnings, trimRange: trimRange,
                 reviewedRevisionFingerprint: video.sourceRevisionFingerprint
             )); return
         }
         startVideoCompression(
-            assetID: video.id, preset: selectedPreset, codec: defaultCodec, preserveGPS: self.preserveGPS,
+            assetID: video.id, preset: preset, codec: defaultCodec, preserveGPS: effectiveGPS,
             trimRange: trimRange, allowNetwork: false, confirmedWarnings: [],
             preloadedVideo: video, resolvedLocalURL: nil, resolvedSourceFingerprint: nil,
             reviewedRevisionFingerprint: video.sourceRevisionFingerprint, resumedQueueAssetID: nil
@@ -234,8 +440,25 @@ final class AppViewModel {
     }
 
     func confirmTrimmedVideoCompression(context: TrimPromptContext, trimRange: TrimRange) {
-        lastErrorMessage = nil
+        clearErrorState()
         activeSheet = nil
+        if context.intent == .shareCopy {
+            startShareCopyCompression(
+                assetID: context.id,
+                title: context.title,
+                preset: context.preset,
+                codec: context.codec,
+                includeLocation: context.preserveGPS,
+                trimRange: trimRange,
+                allowNetwork: false,
+                confirmedWarnings: context.confirmedWarnings,
+                preloadedVideo: context.resolvedVideo,
+                resolvedLocalURL: context.resolvedLocalURL,
+                resolvedSourceFingerprint: context.resolvedSourceFingerprint,
+                reviewedRevisionFingerprint: context.resolvedSourceFingerprint ?? context.resolvedVideo?.sourceRevisionFingerprint
+            )
+            return
+        }
         startVideoCompression(
             assetID: context.id,
             preset: context.preset,
@@ -252,15 +475,70 @@ final class AppViewModel {
         )
     }
 
+    func switchTrimPreset(context: TrimPromptContext, to newPreset: CompressionPreset) {
+        let allowed = SafetyGuards.allowedTrimPresetSwitches(intent: context.intent, currentPreset: context.preset)
+        guard allowed.contains(newPreset) else { return }
+        clearErrorState()
+        workflowPresets.setPreset(newPreset, for: context.intent)
+        activeSheet = nil
+        if context.intent == .shareCopy {
+            startShareCopyCompression(
+                assetID: context.id,
+                title: context.title,
+                preset: newPreset,
+                codec: context.codec,
+                includeLocation: context.preserveGPS,
+                trimRange: nil,
+                allowNetwork: false,
+                confirmedWarnings: context.confirmedWarnings,
+                preloadedVideo: context.resolvedVideo,
+                resolvedLocalURL: context.resolvedLocalURL,
+                resolvedSourceFingerprint: context.resolvedSourceFingerprint,
+                reviewedRevisionFingerprint: context.resolvedSourceFingerprint ?? context.resolvedVideo?.sourceRevisionFingerprint
+            )
+        } else {
+            startVideoCompression(
+                assetID: context.id,
+                preset: newPreset,
+                codec: context.codec,
+                preserveGPS: context.preserveGPS,
+                trimRange: nil,
+                allowNetwork: false,
+                confirmedWarnings: context.confirmedWarnings,
+                preloadedVideo: context.resolvedVideo,
+                resolvedLocalURL: context.resolvedLocalURL,
+                resolvedSourceFingerprint: context.resolvedSourceFingerprint,
+                reviewedRevisionFingerprint: context.resolvedSourceFingerprint ?? context.resolvedVideo?.sourceRevisionFingerprint,
+                resumedQueueAssetID: context.resumedQueueAssetID
+            )
+        }
+    }
+
     func prepareBatchVideoCompression(_ videoIDs: [String]) {
-        lastErrorMessage = nil; guard !isEncoding else { return }
-        let built = AppSystemHelpers.buildBatchJobs(videoIDs: videoIDs, videos: videos, preset: selectedPreset, codec: defaultCodec, preserveGPS: preserveGPS, isOnCellular: isOnCellular, verifyCaption: isCaptionVerificationAvailable)
+        clearErrorState(); guard !isEncoding else { return }
+        let built = AppSystemHelpers.buildBatchJobs(
+            videoIDs: videoIDs,
+            videos: videos,
+            preset: workflowPresets.saveAndFreeSpacePreset,
+            codec: defaultCodec,
+            preserveGPS: preserveGPS,
+            isOnCellular: isOnCellular,
+            verifyCaption: isCaptionVerificationAvailable
+        )
         enqueueBatchResult(built, singular: "video", plural: "videos")
     }
 
     func prepareBatchPhotoCompression(_ photoIDs: [String]) {
-        lastErrorMessage = nil; guard !isEncoding else { return }
-        let built = AppSystemHelpers.buildBatchPhotoJobs(photoIDs: photoIDs, photos: photos, preset: selectedPreset, codec: defaultCodec, preserveGPS: preserveGPS, isOnCellular: isOnCellular, verifyCaption: isCaptionVerificationAvailable)
+        clearErrorState(); guard !isEncoding else { return }
+        let built = AppSystemHelpers.buildBatchPhotoJobs(
+            photoIDs: photoIDs,
+            photos: photos,
+            preset: workflowPresets.saveAndFreeSpacePreset,
+            codec: defaultCodec,
+            preserveGPS: preserveGPS,
+            isOnCellular: isOnCellular,
+            verifyCaption: isCaptionVerificationAvailable
+        )
         enqueueBatchResult(built, singular: "photo", plural: "photos")
     }
 
@@ -279,25 +557,26 @@ final class AppViewModel {
             if let s = built.skipReasonSummary { reasonParts.append(s) }
             if blockedByUnpaired > 0 { reasonParts.append("unresolved saved-copy recovery record") }
             let detail = reasonParts.isEmpty ? "" : " (\(reasonParts.joined(separator: ", ")))"
-            lastErrorMessage = "No eligible local \(plural) could be batch-queued\(detail)."; return
+            recordUserError("No eligible local \(plural) could be batch-queued\(detail).")
+            return
         }
         if totalSkipped > 0 {
             var reasonParts: [String] = []
             if let s = built.skipReasonSummary { reasonParts.append(s) }
             if alreadyInFlight > 0 { reasonParts.append("already queued") }
             if blockedByUnpaired > 0 { reasonParts.append("unresolved recovery record") }
-            lastErrorMessage = "Queued \(enqueued) \(singular)(s). Skipped \(totalSkipped) (\(reasonParts.joined(separator: ", ")))."
+            recordUserError("Queued \(enqueued) \(singular)(s). Skipped \(totalSkipped) (\(reasonParts.joined(separator: ", "))).")
         }
         persistQueue(); startNextQueuedJobIfIdle()
     }
 
     func preparePhotoCompression(_ photo: PhotoAssetItem) {
-        lastErrorMessage = nil
+        clearErrorState()
         if routeExistingQueueRecordIfActive(assetID: photo.id) { return }
         let result = eligibility(for: photo); guard result.canCompress else { return }
         activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
             id: photo.id, title: photoDisplayTitle(photo), kind: .photo,
-            preset: selectedPreset, codec: defaultCodec, preserveGPS: self.preserveGPS,
+            preset: workflowPresets.saveAndFreeSpacePreset, codec: defaultCodec, preserveGPS: self.preserveGPS,
             originalBytes: photo.knownByteSize, warnings: result.warnings, trimRange: nil,
             reviewedRevisionFingerprint: photo.sourceRevisionFingerprint
         ))
@@ -363,7 +642,7 @@ final class AppViewModel {
                     resumedQueueAssetID: c.resumedQueueAssetID
                 ).addingCellularWarning()
                 activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
-                    id: c.id, title: c.title, kind: c.kind, preset: c.preset, codec: c.codec,
+                    id: c.id, title: c.title, kind: c.kind, intent: c.intent, preset: c.preset, codec: c.codec,
                     preserveGPS: policy.preserveGPS, originalBytes: c.originalBytes,
                     warnings: policy.warnings, trimRange: c.trimRange,
                     confirmedWarnings: policy.confirmedWarnings,
@@ -386,15 +665,28 @@ final class AppViewModel {
         activeSheet = nil
         let allConfirmedWarnings = c.confirmedWarnings.union(c.warnings)
         if c.kind == .video {
-            startVideoCompression(
-                assetID: c.id, preset: c.preset, codec: c.codec, preserveGPS: c.preserveGPS,
-                trimRange: c.trimRange, allowNetwork: wantsDownload,
-                confirmedWarnings: allConfirmedWarnings,
-                resolvedLocalURL: c.resolvedLocalURL,
-                resolvedSourceFingerprint: c.resolvedSourceFingerprint,
-                reviewedRevisionFingerprint: c.reviewedRevisionFingerprint,
-                resumedQueueAssetID: c.resumedQueueAssetID
-            )
+            if c.intent == .shareCopy {
+                startShareCopyCompression(
+                    assetID: c.id, title: c.title, preset: c.preset, codec: c.codec,
+                    includeLocation: c.preserveGPS, trimRange: c.trimRange,
+                    allowNetwork: wantsDownload,
+                    confirmedWarnings: allConfirmedWarnings,
+                    preloadedVideo: videos.first(where: { $0.id == c.id }),
+                    resolvedLocalURL: c.resolvedLocalURL,
+                    resolvedSourceFingerprint: c.resolvedSourceFingerprint,
+                    reviewedRevisionFingerprint: c.reviewedRevisionFingerprint
+                )
+            } else {
+                startVideoCompression(
+                    assetID: c.id, preset: c.preset, codec: c.codec, preserveGPS: c.preserveGPS,
+                    trimRange: c.trimRange, allowNetwork: wantsDownload,
+                    confirmedWarnings: allConfirmedWarnings,
+                    resolvedLocalURL: c.resolvedLocalURL,
+                    resolvedSourceFingerprint: c.resolvedSourceFingerprint,
+                    reviewedRevisionFingerprint: c.reviewedRevisionFingerprint,
+                    resumedQueueAssetID: c.resumedQueueAssetID
+                )
+            }
         } else {
             startPhotoCompression(
                 assetID: c.id, preset: c.preset, codec: c.codec, preserveGPS: c.preserveGPS,
@@ -406,12 +698,109 @@ final class AppViewModel {
         }
     }
 
-    func cancelActiveEncode() { activeProgress = 0; cancelInFlightWork(status: "Compression cancelled.", endBgTask: false) }
+    func cancelActiveEncode() {
+        inFlightShareCopy = nil
+        activeProgress = 0
+        cancelInFlightWork(status: "Compression cancelled.", endBgTask: false)
+    }
     func resumeInterruptedItems() {
         let targets = interruptedRestartItems.filter { if case .interruptedForRestart = $0.state { return true }; return false }
         for r in targets { try? queue.restartInterrupted(for: r.id) }
         if !targets.isEmpty { persistQueue() }
         startNextQueuedJobIfIdle()
+    }
+    func cancelInterruptedItems() {
+        let targets = interruptedRestartItems
+        var changed = false
+        for record in targets {
+            if (try? queue.cancelInterruptedOrQueued(for: record.id)) != nil {
+                changed = true
+            }
+        }
+        if changed {
+            persistQueue()
+            refreshRecoveryItems()
+        }
+    }
+    func retryFailedItems() {
+        guard !isEncoding else { return }
+        let target = errorBannerRetryTarget
+        let failed = failedQueueItems
+        let shareRetry = retryableShareCopyFailure
+        let resolution = SafetyGuards.resolveErrorBannerRetry(
+            target: target,
+            failedQueueIDs: failed.map(\.id),
+            retryableShareCopyAssetID: shareRetry?.assetID
+        )
+        clearErrorState()
+        switch resolution {
+        case .none:
+            return
+        case let .retryShareCopy(videoID):
+            guard let ctx = shareRetry, ctx.assetID == videoID else { return }
+            startShareCopyCompression(
+                assetID: ctx.assetID,
+                title: ctx.title,
+                preset: ctx.preset,
+                codec: ctx.codec,
+                includeLocation: ctx.includeLocation,
+                trimRange: ctx.trimRange,
+                allowNetwork: false,
+                confirmedWarnings: ctx.confirmedWarnings,
+                preloadedVideo: ctx.preloadedVideo,
+                resolvedLocalURL: nil,
+                resolvedSourceFingerprint: nil,
+                reviewedRevisionFingerprint: ctx.preloadedVideo?.sourceRevisionFingerprint
+            )
+        case let .retryBatchQueue(itemIDs):
+            var changed = false
+            for id in itemIDs {
+                if (try? queue.transition(id, to: .queued)) != nil {
+                    changed = true
+                }
+            }
+            if changed {
+                persistQueue()
+                startNextQueuedJobIfIdle()
+            }
+        }
+    }
+    func dismissErrorBanner() {
+        let target = errorBannerRetryTarget
+        let failed = failedQueueItems
+        clearErrorState()
+        guard target == .batchQueue else { return }
+        var removed = false
+        for record in failed {
+            if (try? queue.removeItem(for: record.id)) != nil {
+                removed = true
+            }
+        }
+        if removed {
+            persistQueue()
+        }
+    }
+    func clearErrorState() {
+        lastErrorMessage = nil
+        lastTechnicalErrorDetails = []
+        errorBannerRetryTarget = .none
+        retryableShareCopyFailure = nil
+    }
+    func recordUserError(
+        _ message: String,
+        technicalDetails: [String] = [],
+        retryTarget: ErrorBannerRetryTarget = .none
+    ) {
+        lastErrorMessage = message
+        lastTechnicalErrorDetails = technicalDetails
+            .map(SafetyGuards.sanitizeDiagnosticText)
+            .filter { !$0.isEmpty }
+        errorBannerRetryTarget = retryTarget
+        if case .shareCopy = retryTarget {
+            // Retain matching retryableShareCopyFailure assigned by the Share Copy caller.
+        } else {
+            retryableShareCopyFailure = nil
+        }
     }
     func scanSimilarPhotos() async {
         guard !isDemoMode, !isScanningSimilar else { return }
@@ -438,20 +827,35 @@ final class AppViewModel {
     }
     func performTriage(_ action: TriageAction, itemID: String? = nil, inMonth monthKey: String?) {
         if action == .queueForRecentlyDeleted, let id = itemID ?? triageModel.currentItem(inMonth: monthKey)?.id, activeOrUnresolvedQueueIDs.contains(id) {
-            lastErrorMessage = "This photo has an active or pending compression job and cannot be queued for deletion."; return
+            recordUserError("This photo has an active or pending compression job and cannot be queued for deletion.")
+            return
         }
         AccessibilityNotification.Announcement(triageModel.perform(action, for: itemID, inMonth: monthKey)).post()
         pruneStaleDuplicateDependencies()
     }
     func handleTriageSwipe(translationX: Double, inMonth monthKey: String?) {
         if translationX < 0, let current = triageModel.currentItem(inMonth: monthKey), activeOrUnresolvedQueueIDs.contains(current.id) {
-            lastErrorMessage = "This photo has an active or pending compression job and cannot be queued for deletion."
+            recordUserError("This photo has an active or pending compression job and cannot be queued for deletion.")
             return
         }
         if let msg = triageModel.mapSwipe(translationX: translationX, inMonth: monthKey) {
             AccessibilityNotification.Announcement(msg).post()
             pruneStaleDuplicateDependencies()
         }
+    }
+    func selectSimilarGroupKeeper(_ newKeeperID: String, in groupID: String) {
+        guard let idx = similarGroups.firstIndex(where: { $0.id == groupID }) else { return }
+        let swap = SafetyGuards.applyKeeperSwap(
+            in: similarGroups[idx],
+            newKeeperID: newKeeperID,
+            triageModel: triageModel,
+            bulkDuplicateKeeperByID: bulkDuplicateKeeperByID
+        )
+        guard swap.didSwap else { return }
+        similarGroups[idx] = swap.updatedGroup
+        triageModel = swap.updatedTriageModel
+        bulkDuplicateKeeperByID = swap.updatedDuplicateDependencies
+        AccessibilityNotification.Announcement("Selected new keeper photo.").post()
     }
     func queueDuplicateIDs(_ ids: [String], keeperID: String) {
         let excluded = activeOrUnresolvedQueueIDs; var queuedIDs: [String] = []
@@ -473,11 +877,11 @@ final class AppViewModel {
         let exactSet = Set(exactIDs)
         let excluded = activeOrUnresolvedQueueIDs
         guard !exactIDs.isEmpty, exactSet == queuedNow, exactIDs.allSatisfy({ !excluded.contains($0) }) else {
-            lastErrorMessage = "Queued selection changed or overlaps an active job. Please review and try again."
+            recordUserError("Queued selection changed or overlaps an active job. Please review and try again.")
             return
         }
         let check = AppSystemHelpers.validateTriageCommit(ids: exactIDs, similarGroups: similarGroups, photos: photos)
-        if let err = check.error { lastErrorMessage = err; return }
+        if let err = check.error { recordUserError(err); return }
         let validPhotoIDs = Set(photos.map(\.id))
         let requiredSurviving: [String]
         switch SafetyGuards.requiredSurvivingIDsForTriageCommit(
@@ -489,7 +893,7 @@ final class AppViewModel {
         case let .success(survivors):
             requiredSurviving = survivors
         case let .failure(guardError):
-            lastErrorMessage = guardError.userMessage
+            recordUserError(guardError.userMessage)
             return
         }
         if isDemoMode {
@@ -504,11 +908,20 @@ final class AppViewModel {
             for id in exactSet { bulkDuplicateKeeperByID.removeValue(forKey: id) }
             ledger.addPending(check.bytes); persistLedger(); await reloadMediaLibrary()
         } catch ShrinkrollServiceError.userCancelled {
-            lastErrorMessage = "Deletion cancelled. Your photos were kept untouched."
-        } catch { lastErrorMessage = error.localizedDescription }
+            recordUserError("Deletion cancelled. Your photos were kept untouched.")
+        } catch {
+            recordUserError(error.localizedDescription, technicalDetails: [SafetyGuards.diagnosticSummary(for: error)])
+        }
     }
 
-    func acceptVerifiedDelete(for receipt: VerifiedSaveReceipt) async {
+    func acceptVerifiedDelete(for receipt: VerifiedSaveReceipt, trimmedDeleteConfirmed: Bool = false) async {
+        if case let .requiresSecondTrimmedConfirmation(warning) = SafetyGuards.evaluateVerifiedDeleteApproval(
+            receipt: receipt,
+            trimmedDeleteConfirmed: trimmedDeleteConfirmed
+        ) {
+            recordUserError(warning, technicalDetails: ["trimmedDeleteSecondConfirmationRequired"])
+            return
+        }
         guard !isDecisionInFlight else { return }; isDecisionInFlight = true; defer { isDecisionInFlight = false }
         if isDemoMode { ledger.addPending(receipt.savedBytes); activeSheet = nil; return }
         if nonDurableSavedIDs.contains(receipt.savedAssetID) {
@@ -516,16 +929,20 @@ final class AppViewModel {
                 try persistQueueOrThrow()
                 nonDurableSavedIDs.remove(receipt.savedAssetID)
             } catch {
-                lastErrorMessage = "Saved-copy state could not be persisted to disk. Original deletion is blocked until persistence succeeds."
+                recordUserError(
+                    "Saved-copy state could not be persisted to disk. Original deletion is blocked until persistence succeeds.",
+                    technicalDetails: [SafetyGuards.diagnosticSummary(for: error)]
+                )
                 return
             }
         }
         guard let record = queue.items[receipt.originalAssetID], case let .readyForDeletePrompt(stored) = record.state, stored == receipt else {
             activeSheet = nil
-            lastErrorMessage = "Verification receipt is no longer current. Your original was kept untouched."; return
+            recordUserError("Verification receipt is no longer current. Your original was kept untouched.")
+            return
         }
         guard let expectedOrigFP = record.job.source.sourceRevisionFingerprint, !expectedOrigFP.isEmpty else {
-            lastErrorMessage = "Original revision could not be verified for this legacy record. Keep Both is required."
+            recordUserError("Original revision could not be verified for this legacy record. Keep Both is required.")
             return
         }
         let meta = expectedMetadata(for: record.job)
@@ -536,7 +953,7 @@ final class AppViewModel {
             try? queue.markDeleteDeclined(for: receipt.originalAssetID)
             finishDecisionCleanup(for: receipt.originalAssetID, attemptID: attemptToRetire)
             activeSheet = nil
-            lastErrorMessage = "Saved copy or original changed in Photos. Your original was kept untouched."
+            recordUserError("Saved copy or original changed in Photos. Your original was kept untouched.")
             startNextQueuedJobIfIdle(); return
         }
         let effectiveSource = effectiveVerificationSource(for: record.job, meta: meta)
@@ -546,7 +963,7 @@ final class AppViewModel {
             try? queue.markDeleteDeclined(for: receipt.originalAssetID)
             finishDecisionCleanup(for: receipt.originalAssetID, attemptID: attemptToRetire)
             activeSheet = nil
-            lastErrorMessage = "Saved copy or original changed in Photos. Your original was kept untouched."
+            recordUserError("Saved copy or original changed in Photos. Your original was kept untouched.")
             startNextQueuedJobIfIdle(); return
         }
         do {
@@ -567,10 +984,10 @@ final class AppViewModel {
             try? queue.markDeleteDeclined(for: receipt.originalAssetID)
             finishDecisionCleanup(for: receipt.originalAssetID, attemptID: attemptToRetire)
             activeSheet = nil
-            lastErrorMessage = "Deletion cancelled. Your original was kept untouched."
+            recordUserError("Deletion cancelled. Your original was kept untouched.")
             startNextQueuedJobIfIdle()
         } catch {
-            lastErrorMessage = error.localizedDescription
+            recordUserError(error.localizedDescription, technicalDetails: [SafetyGuards.diagnosticSummary(for: error)])
         }
     }
 
@@ -595,25 +1012,27 @@ final class AppViewModel {
                 activeSheet = nil
                 startNextQueuedJobIfIdle()
             } catch ShrinkrollServiceError.userCancelled {
-                lastErrorMessage = "Deletion cancelled. The compressed copy was kept untouched."
-            } catch { lastErrorMessage = error.localizedDescription }
+                recordUserError("Deletion cancelled. The compressed copy was kept untouched.")
+            } catch {
+                recordUserError(error.localizedDescription, technicalDetails: [SafetyGuards.diagnosticSummary(for: error)])
+            }
         case .originalMissing:
             let attemptToRetire = queue.items[originalID]?.activeAttemptID
             try? queue.resolveDefectiveCopy(for: originalID, requeue: false)
             finishDecisionCleanup(for: originalID, attemptID: attemptToRetire)
             activeSheet = nil
-            lastErrorMessage = "Original item is no longer in Photos, so Shrinkroll kept the compressed copy safe and cleared this pending decision."
+            recordUserError("Original item is no longer in Photos, so Shrinkroll kept the compressed copy safe and cleared this pending decision.")
             startNextQueuedJobIfIdle()
         case .savedCopyMissing:
             let attemptToRetire = queue.items[originalID]?.activeAttemptID
             try? queue.resolveDefectiveCopy(for: originalID, requeue: false)
             finishDecisionCleanup(for: originalID, attemptID: attemptToRetire)
             activeSheet = nil
-            lastErrorMessage = "The defective copy was already removed from Photos."
+            recordUserError("The defective copy was already removed from Photos.")
             startNextQueuedJobIfIdle()
         case .invalidIDs, .notVerificationFailed:
             activeSheet = nil
-            lastErrorMessage = "This defective-copy record is no longer current. No files were deleted."
+            recordUserError("This defective-copy record is no longer current. No files were deleted.")
         }
     }
     func keepDefectiveCopyAndOriginal(originalID: String) {
@@ -655,7 +1074,7 @@ final class AppViewModel {
         if isDemoMode { activeSheet = DemoFixtures.makeVerifiedSheet(captionOSAvailable: isCaptionVerificationAvailable); return }
         #endif
         guard let targetSavedID = effectivePlaceholderID(for: record) else {
-            lastErrorMessage = "Saved copy identifier was not recorded before interruption. Check Photos for an existing copy before choosing Retry From Start."
+            recordUserError("Saved copy identifier was not recorded before interruption. Check Photos for an existing copy before choosing Retry From Start.")
             return
         }
         let gen = libraryLoadGeneration
@@ -666,13 +1085,18 @@ final class AppViewModel {
             guard inspection != nil else {
                 // Inconclusive lookup: do NOT clear journal or auto-retry; keep unresolved for explicit user choice.
                 if authState == .limited {
-                    lastErrorMessage = "Could not inspect the saved copy under Limited Photos Access. Grant access to the new item or check Photos before choosing Retry From Start."
+                    recordUserError("Could not inspect the saved copy under Limited Photos Access. Grant access to the new item or check Photos before choosing Retry From Start.")
                 } else {
-                    lastErrorMessage = "Could not confirm whether the saved copy exists in Photos. Check Photos before choosing Retry From Start."
+                    recordUserError("Could not confirm whether the saved copy exists in Photos. Check Photos before choosing Retry From Start.")
                 }
                 return
             }
-            do { try queue.transition(record.id, to: .verifyingSavedAsset(savedAssetID: targetSavedID)) } catch { lastErrorMessage = "Could not advance recovery state."; return }
+            do {
+                try queue.transition(record.id, to: .verifyingSavedAsset(savedAssetID: targetSavedID))
+            } catch {
+                recordUserError("Could not advance recovery state.", technicalDetails: [SafetyGuards.diagnosticSummary(for: error)])
+                return
+            }
         }
         do {
             let outcome = try queue.verifyAndAdvance(
@@ -705,11 +1129,16 @@ final class AppViewModel {
                     let attemptToRetire = queue.items[record.id]?.activeAttemptID
                     try? queue.resolveDefectiveCopy(for: record.id, requeue: false)
                     finishDecisionCleanup(for: record.id, attemptID: attemptToRetire)
-                    lastErrorMessage = "Original item is no longer in Photos, so Shrinkroll kept the compressed copy safe and cleared this pending decision."
+                    recordUserError("Original item is no longer in Photos, so Shrinkroll kept the compressed copy safe and cleared this pending decision.")
                     startNextQueuedJobIfIdle()
                 }
             }
-        } catch { lastErrorMessage = "Recovery verification failed: \(error.localizedDescription)" }
+        } catch {
+            recordUserError(
+                "Recovery verification failed: \(error.localizedDescription)",
+                technicalDetails: [SafetyGuards.diagnosticSummary(for: error)]
+            )
+        }
     }
 
     func openRecoverySheet() { activeSheet = .recovery(items: recoveryItems) }
@@ -747,7 +1176,7 @@ final class AppViewModel {
                     let attemptToRetire = queue.items[receipt.originalAssetID]?.activeAttemptID
                     try? queue.markDeleteDeclined(for: receipt.originalAssetID)
                     finishDecisionCleanup(for: receipt.originalAssetID, attemptID: attemptToRetire)
-                    lastErrorMessage = "Saved copy or original changed in Photos and no longer matches its verification receipt. Original was kept untouched."
+                    recordUserError("Saved copy or original changed in Photos and no longer matches its verification receipt. Original was kept untouched.")
                     startNextQueuedJobIfIdle()
                 }
             } else {
@@ -755,7 +1184,7 @@ final class AppViewModel {
                 let attemptToRetire = queue.items[receipt.originalAssetID]?.activeAttemptID
                 try? queue.markDeleteDeclined(for: receipt.originalAssetID)
                 finishDecisionCleanup(for: receipt.originalAssetID, attemptID: attemptToRetire)
-                lastErrorMessage = "Saved copy is no longer available in Photos. Original was kept untouched."
+                recordUserError("Saved copy is no longer available in Photos. Original was kept untouched.")
                 startNextQueuedJobIfIdle()
             }
         case let .verificationFailed(savedID, reasons):
@@ -769,7 +1198,7 @@ final class AppViewModel {
                 let attemptToRetire = queue.items[record.id]?.activeAttemptID
                 try? queue.resolveDefectiveCopy(for: record.id, requeue: false)
                 finishDecisionCleanup(for: record.id, attemptID: attemptToRetire)
-                lastErrorMessage = "The original item is no longer in Photos, so Shrinkroll kept the compressed copy safe and cleared this pending decision."
+                recordUserError("The original item is no longer in Photos, so Shrinkroll kept the compressed copy safe and cleared this pending decision.")
                 startNextQueuedJobIfIdle()
                 return
             }

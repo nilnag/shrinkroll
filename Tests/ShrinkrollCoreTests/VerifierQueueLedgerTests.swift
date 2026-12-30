@@ -814,4 +814,143 @@ final class VerifierQueueLedgerTests: XCTestCase {
         XCTAssertEqual(machine.items["imp-ambig"]?.state, .interruptedDuringSave(placeholderAssetID: nil))
         XCTAssertEqual(machine.items["imp-ambig"]?.activeAttemptID, ambigAttempt)
     }
+
+    func testShareCopyVerifierEnforcesGPSChoicePlayabilityAudioAndDecimalCap() {
+        XCTAssertEqual(VideoCompressionIntent.shareCopy.availablePresets, [.chat10MB, .email25MB])
+        XCTAssertEqual(VideoCompressionIntent.shareCopy.normalizedPreset(.balanced1080p), .chat10MB)
+        XCTAssertEqual(VideoCompressionIntent.shareCopy.normalizedPreset(.email25MB), .email25MB)
+        XCTAssertEqual(VideoCompressionIntent.saveAndFreeSpace.availablePresets, CompressionPreset.allCases)
+
+        let cleanStrippedTemp = ShareCopyTempDescriptor(
+            existsLocally: true,
+            isPlayable: true,
+            outputBytes: 9_850_000,
+            durationSeconds: 30.0,
+            videoTrackCount: 1,
+            playableAudioTrackCount: 1,
+            hasLocationMetadata: false
+        )
+        let strippedOutcome = PostSaveVerifier.verifyShareCopy(
+            assetID: "vid-gps",
+            sourceDurationSeconds: 30.0,
+            sourceAudioTrackCount: 1,
+            sourceHasLocation: true,
+            temp: cleanStrippedTemp,
+            targetCapBytes: 10_000_000,
+            includeLocation: false
+        )
+        guard case let .passed(strippedReceipt) = strippedOutcome else {
+            return XCTFail("Expected GPS-stripped Share Copy to pass, got \(strippedOutcome)")
+        }
+        XCTAssertFalse(strippedReceipt.includeLocation)
+        XCTAssertEqual(strippedReceipt.locationStatusLabel, "Location removed")
+        XCTAssertEqual(strippedReceipt.outputBytes, 9_850_000)
+
+        // Fail closed if GPS metadata remained when user chose "Location removed".
+        let leakedGPSTemp = ShareCopyTempDescriptor(
+            existsLocally: true,
+            isPlayable: true,
+            outputBytes: 8_000_000,
+            durationSeconds: 30.0,
+            videoTrackCount: 1,
+            playableAudioTrackCount: 1,
+            hasLocationMetadata: true
+        )
+        XCTAssertEqual(
+            PostSaveVerifier.verifyShareCopy(
+                assetID: "vid-gps",
+                sourceDurationSeconds: 30.0,
+                sourceAudioTrackCount: 1,
+                sourceHasLocation: true,
+                temp: leakedGPSTemp,
+                targetCapBytes: 10_000_000,
+                includeLocation: false
+            ),
+            .failed(reasons: [.unexpectedLocationRetained])
+        )
+
+        // Pass when user explicitly toggled "Location included" and temp file preserved GPS.
+        let includedOutcome = PostSaveVerifier.verifyShareCopy(
+            assetID: "vid-gps",
+            sourceDurationSeconds: 30.0,
+            sourceAudioTrackCount: 1,
+            sourceHasLocation: true,
+            temp: leakedGPSTemp,
+            targetCapBytes: 10_000_000,
+            includeLocation: true
+        )
+        guard case let .passed(includedReceipt) = includedOutcome else {
+            return XCTFail("Expected GPS-included Share Copy to pass, got \(includedOutcome)")
+        }
+        XCTAssertTrue(includedReceipt.includeLocation)
+        XCTAssertEqual(includedReceipt.locationStatusLabel, "Location included")
+
+        // Fail closed if source had location, user chose "Location included", and temp file dropped GPS.
+        XCTAssertEqual(
+            PostSaveVerifier.verifyShareCopy(
+                assetID: "vid-gps",
+                sourceDurationSeconds: 30.0,
+                sourceAudioTrackCount: 1,
+                sourceHasLocation: true,
+                temp: cleanStrippedTemp,
+                targetCapBytes: 10_000_000,
+                includeLocation: true
+            ),
+            .failed(reasons: [.locationMismatch])
+        )
+
+        // Fail closed on exceeded cap, dropped audio, or unplayable output.
+        let overCapTemp = ShareCopyTempDescriptor(
+            existsLocally: true,
+            isPlayable: true,
+            outputBytes: 10_000_001,
+            durationSeconds: 30.0,
+            videoTrackCount: 1,
+            playableAudioTrackCount: 1,
+            hasLocationMetadata: false
+        )
+        XCTAssertEqual(
+            PostSaveVerifier.verifyShareCopy(
+                assetID: "vid-gps",
+                sourceDurationSeconds: 30.0,
+                sourceAudioTrackCount: 1,
+                sourceHasLocation: true,
+                temp: overCapTemp,
+                targetCapBytes: 10_000_000,
+                includeLocation: false
+            ),
+            .failed(reasons: [.exceededTargetCap(actualBytes: 10_000_001, targetCapBytes: 10_000_000)])
+        )
+    }
+
+    func testCancelInterruptedOrQueuedItemsAndRetrySaveFailedTransition() throws {
+        var machine = BatchQueueStateMachine()
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "q-wait"), now: baseDate), .enqueued)
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "q-paused"), now: baseDate), .enqueued)
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "q-saved"), now: baseDate), .enqueued)
+        XCTAssertEqual(machine.enqueue(job: sampleJob(assetID: "q-fail"), now: baseDate), .enqueued)
+
+        try machine.transition("q-paused", to: .encoding(progress: 0.4), now: baseDate)
+        try machine.transition("q-paused", to: .interruptedForRestart, now: baseDate)
+
+        try machine.transition("q-saved", to: .encoding(progress: 1.0), now: baseDate)
+        try machine.transition("q-saved", to: .savingToPhotos(placeholderAssetID: "ph-1"), now: baseDate)
+        try machine.transition("q-saved", to: .interruptedDuringSave(placeholderAssetID: "ph-1"), now: baseDate)
+
+        try machine.markSaveFailed(for: "q-fail", reason: "Disk full", now: baseDate)
+
+        // Cancel removes both .queued and .interruptedForRestart cleanly.
+        try machine.cancelInterruptedOrQueued(for: "q-wait")
+        try machine.cancelInterruptedOrQueued(for: "q-paused")
+        XCTAssertNil(machine.items["q-wait"])
+        XCTAssertNil(machine.items["q-paused"])
+
+        // Must refuse to cancel an item that already reached Photos save recovery.
+        XCTAssertThrowsError(try machine.cancelInterruptedOrQueued(for: "q-saved"))
+        XCTAssertNotNil(machine.items["q-saved"])
+
+        // Retry transitions .saveFailed back to .queued cleanly.
+        try machine.transition("q-fail", to: .queued, now: baseDate)
+        XCTAssertEqual(machine.items["q-fail"]?.state, .queued)
+    }
 }

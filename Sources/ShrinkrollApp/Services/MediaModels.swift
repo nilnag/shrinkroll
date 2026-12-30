@@ -222,6 +222,29 @@ public struct SimilarPhotoGroup: Sendable, Equatable, Identifiable {
         self.duplicateIDs = duplicateIDs
         self.items = items
     }
+
+    public init(groupID: String, keeperID: String, duplicateIDs: [String], items: [PhotoAssetItem]) {
+        self.id = groupID.isEmpty ? keeperID : groupID
+        self.keeperID = keeperID
+        self.duplicateIDs = duplicateIDs
+        self.items = items
+    }
+
+    /// Returns an updated group promoting `newKeeperID` to keeper while preserving stable card `id` and member ordering.
+    public func swappingKeeper(to newKeeperID: String) -> SimilarPhotoGroup {
+        guard newKeeperID != keeperID,
+              items.contains(where: { $0.id == newKeeperID })
+        else {
+            return self
+        }
+        let updatedDuplicates = items.map(\.id).filter { $0 != newKeeperID }
+        return SimilarPhotoGroup(
+            groupID: id,
+            keeperID: newKeeperID,
+            duplicateIDs: updatedDuplicates,
+            items: items
+        )
+    }
 }
 
 public struct SavedAssetInspection: Sendable, Equatable {
@@ -345,4 +368,205 @@ public enum ShrinkrollServiceError: Error, Sendable, Equatable, LocalizedError {
             return "Not enough free storage (\(avail) available, \(req) needed)."
         }
     }
+}
+
+/// Verified temporary Share Copy item retained inline until shared or discarded.
+public struct ReadyShareCopyItem: Identifiable, Sendable, Equatable {
+    public let id: UUID
+    public let assetID: String
+    public let title: String
+    public let fileURL: URL
+    public let outputBytes: Int64
+    public let targetCapBytes: Int64
+    public let preset: CompressionPreset
+    public let codec: VideoCodec
+    public let includeLocation: Bool
+    public let wasTrimmed: Bool
+
+    public init(
+        id: UUID = UUID(),
+        assetID: String,
+        title: String,
+        fileURL: URL,
+        outputBytes: Int64,
+        targetCapBytes: Int64,
+        preset: CompressionPreset,
+        codec: VideoCodec,
+        includeLocation: Bool,
+        wasTrimmed: Bool
+    ) {
+        self.id = id
+        self.assetID = assetID
+        self.title = title
+        self.fileURL = fileURL
+        self.outputBytes = outputBytes
+        self.targetCapBytes = targetCapBytes
+        self.preset = preset
+        self.codec = codec
+        self.includeLocation = includeLocation
+        self.wasTrimmed = wasTrimmed
+    }
+
+    public var locationStatusLabel: String {
+        includeLocation ? "Location included" : "Location removed"
+    }
+}
+
+/// Request-token model driving `UIActivityViewController` presentation so every initial share and `"Share Again"` tap mints a unique `UUID`.
+public struct ShareSheetPresentationRequest: Sendable, Equatable {
+    public let token: UUID
+    public let itemID: UUID
+    public let fileURL: URL
+
+    public init(token: UUID = UUID(), itemID: UUID, fileURL: URL) {
+        self.token = token
+        self.itemID = itemID
+        self.fileURL = fileURL
+    }
+}
+
+/// Deterministic Share Copy session state tracking temporary export lifecycle, presentation request tokens, and per-share GPS toggle reset.
+public struct ShareCopySessionState: Sendable, Equatable {
+    public var includeLocation: Bool
+    public private(set) var readyItem: ReadyShareCopyItem?
+    public private(set) var activeRequest: ShareSheetPresentationRequest?
+
+    public init(
+        includeLocation: Bool = false,
+        readyItem: ReadyShareCopyItem? = nil,
+        activeRequest: ShareSheetPresentationRequest? = nil
+    ) {
+        self.includeLocation = includeLocation
+        self.readyItem = readyItem
+        self.activeRequest = activeRequest
+    }
+
+    public mutating func toggleIncludeLocation() {
+        includeLocation.toggle()
+    }
+
+    @discardableResult
+    public mutating func presentReadyCopy(
+        _ item: ReadyShareCopyItem,
+        removeFile: (URL) -> Void = { try? FileManager.default.removeItem(at: $0) }
+    ) -> ShareSheetPresentationRequest {
+        if let previous = readyItem, previous.fileURL != item.fileURL {
+            removeFile(previous.fileURL)
+        }
+        readyItem = item
+        let request = ShareSheetPresentationRequest(token: UUID(), itemID: item.id, fileURL: item.fileURL)
+        activeRequest = request
+        return request
+    }
+
+    public mutating func shareAgain(
+        fileExists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }
+    ) -> ShareSheetPresentationRequest? {
+        guard let current = readyItem else { return nil }
+        guard fileExists(current.fileURL) else {
+            readyItem = nil
+            activeRequest = nil
+            return nil
+        }
+        let request = ShareSheetPresentationRequest(token: UUID(), itemID: current.id, fileURL: current.fileURL)
+        activeRequest = request
+        return request
+    }
+
+    public mutating func clearActiveRequest(matching token: UUID? = nil) {
+        if let token {
+            if activeRequest?.token == token {
+                activeRequest = nil
+            }
+        } else {
+            activeRequest = nil
+        }
+    }
+
+    public mutating func handleShareCompletion(
+        itemID: UUID,
+        completed: Bool,
+        requestToken: UUID? = nil,
+        removeFile: (URL) -> Void = { try? FileManager.default.removeItem(at: $0) }
+    ) {
+        if let requestToken {
+            if activeRequest?.token == requestToken {
+                activeRequest = nil
+            }
+        } else if activeRequest?.itemID == itemID {
+            activeRequest = nil
+        }
+        guard let current = readyItem, current.id == itemID else { return }
+        if completed {
+            removeFile(current.fileURL)
+            readyItem = nil
+            includeLocation = false
+        }
+    }
+
+    public mutating func discardReadyCopy(
+        resetIncludeLocation: Bool = true,
+        removeFile: (URL) -> Void = { try? FileManager.default.removeItem(at: $0) }
+    ) {
+        activeRequest = nil
+        if let current = readyItem {
+            removeFile(current.fileURL)
+            readyItem = nil
+        }
+        if resetIncludeLocation {
+            includeLocation = false
+        }
+    }
+}
+
+/// Independent preset memory per video workflow so visiting `Share Copy` (`Chat 10 MB`) never clobbers `Balanced 1080p` in `Save & Free Space`.
+public struct WorkflowPresetSelection: Sendable, Equatable {
+    public private(set) var intent: VideoCompressionIntent
+    public private(set) var saveAndFreeSpacePreset: CompressionPreset
+    public private(set) var shareCopyPreset: CompressionPreset
+
+    public init(
+        intent: VideoCompressionIntent = .saveAndFreeSpace,
+        saveAndFreeSpacePreset: CompressionPreset = .balanced1080p,
+        shareCopyPreset: CompressionPreset = .chat10MB
+    ) {
+        self.intent = intent
+        self.saveAndFreeSpacePreset = VideoCompressionIntent.saveAndFreeSpace.normalizedPreset(saveAndFreeSpacePreset)
+        self.shareCopyPreset = VideoCompressionIntent.shareCopy.normalizedPreset(shareCopyPreset)
+    }
+
+    public var activePreset: CompressionPreset {
+        get { preset(for: intent) }
+        set { setPreset(newValue, for: intent) }
+    }
+
+    public mutating func setIntent(_ newIntent: VideoCompressionIntent) {
+        intent = newIntent
+    }
+
+    public mutating func setPreset(_ preset: CompressionPreset, for targetIntent: VideoCompressionIntent) {
+        let normalized = targetIntent.normalizedPreset(preset)
+        switch targetIntent {
+        case .saveAndFreeSpace:
+            saveAndFreeSpacePreset = normalized
+        case .shareCopy:
+            shareCopyPreset = normalized
+        }
+    }
+
+    public func preset(for targetIntent: VideoCompressionIntent) -> CompressionPreset {
+        switch targetIntent {
+        case .saveAndFreeSpace:
+            return saveAndFreeSpacePreset
+        case .shareCopy:
+            return shareCopyPreset
+        }
+    }
+}
+
+/// Explicit source associated with the currently displayed error banner so `Retry` never triggers an unrelated job.
+public enum ErrorBannerRetryTarget: Sendable, Equatable {
+    case none
+    case shareCopy(videoID: String)
+    case batchQueue
 }

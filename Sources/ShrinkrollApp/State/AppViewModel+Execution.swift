@@ -6,14 +6,112 @@ import UIKit
 
 @MainActor
 extension AppViewModel {
-    func launchAttempt(assetID: String, estBytes: Int64, status: String, idleDisabled: Bool, work: @escaping @MainActor (UUID) async -> Void) {
+    func launchAttempt(
+        assetID: String,
+        intent: VideoCompressionIntent = .saveAndFreeSpace,
+        estBytes: Int64,
+        status: String,
+        idleDisabled: Bool,
+        freeSpaceFailureShareContext: InterruptedShareCopyContext? = nil,
+        work: @escaping @MainActor (UUID) async -> Void
+    ) {
         guard !isEncoding else { return }
+        discardReadyShareCopy(resetIncludeLocation: false)
         #if DEBUG
-        if isDemoMode { activeSheet = DemoFixtures.makeVerifiedSheet(captionOSAvailable: isCaptionVerificationAvailable); return }
+        if isDemoMode {
+            if intent == .shareCopy {
+                let preset = workflowPresets.shareCopyPreset
+                let codec = defaultCodec
+                let includeLoc = shareCopyIncludeLocation
+                let title = videos.first(where: { $0.id == assetID }).map(videoDisplayTitle) ?? "Coastal Trail 4K HDR"
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let item = try? await DemoFixtures.makeVerifiedDemoShareCopyItem(
+                        assetID: assetID,
+                        title: title,
+                        preset: preset,
+                        codec: codec,
+                        includeLocation: includeLoc
+                    ) {
+                        self.presentVerifiedShareCopy(item)
+                    }
+                }
+            } else {
+                activeSheet = DemoFixtures.makeVerifiedSheet(captionOSAvailable: isCaptionVerificationAvailable)
+            }
+            return
+        }
         #endif
-        if let err = AppSystemHelpers.freeSpaceError(estimatedOutputBytes: estBytes) { lastErrorMessage = err; return }
+        if let err = AppSystemHelpers.freeSpaceError(estimatedOutputBytes: estBytes) {
+            if let shareCtx = freeSpaceFailureShareContext {
+                inFlightShareCopy = nil
+                retryableShareCopyFailure = shareCtx
+                recordUserError(
+                    err,
+                    technicalDetails: ["FreeSpaceGuard.insufficient(estimatedOutputBytes: \(estBytes))"],
+                    retryTarget: .shareCopy(videoID: shareCtx.assetID)
+                )
+            } else {
+                recordUserError(
+                    err,
+                    technicalDetails: ["FreeSpaceGuard.insufficient(estimatedOutputBytes: \(estBytes))"]
+                )
+            }
+            return
+        }
         let aid = UUID(); activeAttemptID = aid; activeEncodingAssetID = assetID; isEncoding = true; activeProgress = 0; activeStatusMessage = status
         if idleDisabled { UIApplication.shared.isIdleTimerDisabled = true }; activeEncodeTask = Task { @MainActor in await work(aid) }
+    }
+
+    func startShareCopyCompression(
+        assetID: String,
+        title: String,
+        preset: CompressionPreset,
+        codec: VideoCodec,
+        includeLocation: Bool,
+        trimRange: TrimRange?,
+        allowNetwork: Bool,
+        confirmedWarnings: Set<MediaWarning>,
+        preloadedVideo: VideoAssetItem?,
+        resolvedLocalURL: URL?,
+        resolvedSourceFingerprint: String?,
+        reviewedRevisionFingerprint: String?
+    ) {
+        let normalizedPreset = VideoCompressionIntent.shareCopy.normalizedPreset(preset)
+        let preloaded = preloadedVideo ?? videos.first(where: { $0.id == assetID })
+        let shareContext = InterruptedShareCopyContext(
+            assetID: assetID,
+            title: title,
+            preset: normalizedPreset,
+            codec: codec,
+            includeLocation: includeLocation,
+            trimRange: trimRange,
+            confirmedWarnings: confirmedWarnings,
+            preloadedVideo: preloaded
+        )
+        interruptedShareCopy = nil
+        inFlightShareCopy = shareContext
+        let estBytes = normalizedPreset.targetCapBytes ?? 10_000_000
+        launchAttempt(
+            assetID: assetID,
+            intent: .shareCopy,
+            estBytes: estBytes,
+            status: "Preparing Share Copy…",
+            idleDisabled: true,
+            freeSpaceFailureShareContext: shareContext
+        ) { [weak self] aid in
+            await self?.runShareCopyPrepare(
+                attemptID: aid,
+                context: shareContext,
+                allowNetwork: allowNetwork,
+                preResolvedURL: resolvedLocalURL,
+                resolvedSourceFingerprint: resolvedSourceFingerprint,
+                reviewedRevisionFingerprint: reviewedRevisionFingerprint
+            )
+        }
+        if !isEncoding {
+            inFlightShareCopy = nil
+        }
     }
 
     func startVideoCompression(
@@ -71,6 +169,7 @@ extension AppViewModel {
     func finishAttemptIfCurrent(_ aid: UUID) {
         guard activeAttemptID == aid else { return }
         activeAttemptID = nil; activeImageRequestID = nil; activeEncodeTask = nil
+        inFlightShareCopy = nil
         if !isCancelling { activeEncodingAssetID = nil; isEncoding = false; UIApplication.shared.isIdleTimerDisabled = false }
     }
 
@@ -78,7 +177,7 @@ extension AppViewModel {
 
     func routeExistingQueueRecordIfActive(assetID: String) -> Bool {
         if unpairedJournalEntries.contains(where: { $0.originalAssetID == assetID }) {
-            lastErrorMessage = "An earlier compressed copy for this item has an unresolved recovery record. Check Photos and reconcile the saved copy before compressing it again."
+            recordUserError("An earlier compressed copy for this item has an unresolved recovery record. Check Photos and reconcile the saved copy before compressing it again.")
             return true
         }
         guard let record = queue.items[assetID] else { return false }
@@ -90,7 +189,8 @@ extension AppViewModel {
         case .interruptedForRestart:
             try? queue.restartInterrupted(for: assetID); persistQueue(); startNextQueuedJobIfIdle(); return true
         case .queued, .encoding, .savingToPhotos, .verifyingSavedAsset:
-            lastErrorMessage = "This item already has an active or pending compression job."; return true
+            recordUserError("This item already has an active or pending compression job.")
+            return true
         case .idle, .scanning, .completed, .deleteDeclined, .saveFailed:
             return false
         }
@@ -121,7 +221,13 @@ extension AppViewModel {
             replacingPausedID: replacingPausedID
         )
         guard (enq == .enqueued || enq == .reEnqueued), let rec = queue.items[job.originalAssetID] else {
-            lastErrorMessage = enq == .ignoredAlreadyInFlight ? "This item already has an active or pending compression job." : "Invalid compression job specification."; return nil
+            recordUserError(
+                enq == .ignoredAlreadyInFlight
+                    ? "This item already has an active or pending compression job."
+                    : "Invalid compression job specification.",
+                technicalDetails: [enq == .ignoredAlreadyInFlight ? "ignoredAlreadyInFlight" : "rejectedInvalidJob"]
+            )
+            return nil
         }
         persistQueue(); return rec
     }
@@ -170,13 +276,13 @@ extension AppViewModel {
                 let liveFP = await photoLibrary.currentRevisionFingerprint(assetID: loaded.id)
                 guard isCurrent(attemptID) else { return }
                 guard let liveFP else {
-                    lastErrorMessage = "The selected video is no longer available in Photos."
+                    recordUserError("The selected video is no longer available in Photos.", technicalDetails: ["assetNotFound"])
                     return
                 }
                 if liveFP != loaded.sourceRevisionFingerprint {
                     guard let refreshed = await photoLibrary.fetchVideoItem(assetID: assetID) else {
                         guard isCurrent(attemptID) else { return }
-                        lastErrorMessage = "The selected video is no longer available in Photos."
+                        recordUserError("The selected video is no longer available in Photos.", technicalDetails: ["assetNotFound"])
                         return
                     }
                     guard isCurrent(attemptID) else { return }
@@ -192,7 +298,7 @@ extension AppViewModel {
             video = fetched
         } else {
             guard isCurrent(attemptID) else { return }
-            lastErrorMessage = "The selected video is no longer available in Photos."
+            recordUserError("The selected video is no longer available in Photos.", technicalDetails: ["assetNotFound"])
             return
         }
 
@@ -207,7 +313,10 @@ extension AppViewModel {
                     expectedFingerprint: resolvedSourceFingerprint,
                     currentFingerprint: video.sourceRevisionFingerprint
                 ) else {
-                    lastErrorMessage = "Video changed in Photos while waiting for confirmation. Please try again."
+                    recordUserError(
+                        "Video changed in Photos while waiting for confirmation. Please try again.",
+                        technicalDetails: ["revisionDriftBeforeVideoPrepare"]
+                    )
                     return
                 }
             }
@@ -225,7 +334,7 @@ extension AppViewModel {
             case .proceed:
                 break
             case let .ineligible(reason):
-                lastErrorMessage = reason
+                recordUserError(reason, technicalDetails: ["ineligibleMedia"])
                 return
             case let .requiresReconfirmation(warnings, revisionChanged):
                 activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
@@ -270,7 +379,10 @@ extension AppViewModel {
                 guard isCurrent(attemptID) else { return }
                 if let idx = videos.firstIndex(where: { $0.id == working.id }) { videos[idx] = working }
                 var d = working.descriptor; d.isOnCellular = isOnCellular; let elig = MediaEligibility.evaluate(d, codec: codec)
-                guard elig.canCompress else { lastErrorMessage = elig.skipReasons.first?.explanation ?? "This video cannot be compressed."; return }
+                guard elig.canCompress else {
+                    recordUserError(elig.skipReasons.first?.explanation ?? "This video cannot be compressed.", technicalDetails: ["ineligibleAfterProbe"])
+                    return
+                }
                 let newWarnings = elig.warnings.filter { $0 != .inCloudRequiresDownload && $0 != .inCloudCellularDownload && !confirmedWarnings.contains($0) }
                 if !newWarnings.isEmpty {
                     activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
@@ -289,7 +401,10 @@ extension AppViewModel {
                     expectedFingerprint: video.sourceRevisionFingerprint,
                     currentFingerprint: resolvedFP
                 ) else {
-                    lastErrorMessage = "Video changed in Photos while preparing compression. Please try again."
+                    recordUserError(
+                        "Video changed in Photos while preparing compression. Please try again.",
+                        technicalDetails: ["revisionMismatchOnResolve"]
+                    )
                     return
                 }
             }
@@ -303,7 +418,10 @@ extension AppViewModel {
             case .proceed:
                 break
             case .alreadyWithinCap:
-                lastErrorMessage = "This video is already within the \(preset.displayName) cap."
+                recordUserError(
+                    "This video is already within the \(preset.displayName) cap.",
+                    technicalDetails: ["alreadyWithinCap(preset: \(preset.rawValue))"]
+                )
                 return
             case let .requiresTrim(maxDur, target):
                 activeSheet = .trim(TrimPromptContext(
@@ -319,7 +437,10 @@ extension AppViewModel {
                 ))
                 return
             }
-            guard let source = working.makeSourceDescriptor() else { lastErrorMessage = "Could not verify source video tracks and size."; return }
+            guard let source = working.makeSourceDescriptor() else {
+                recordUserError("Could not verify source video tracks and size.", technicalDetails: ["unverifiedSourceVideoDescriptor"])
+                return
+            }
             guard let record = enqueueChecked(
                 CompressionJobSpec(
                     preset: preset, codec: codec, source: source,
@@ -344,7 +465,11 @@ extension AppViewModel {
                 resumedQueueAssetID: resumedQueueAssetID
             ))
         } catch is CancellationError { return }
-        catch { if isCurrent(attemptID) { failJob(video.id, error.localizedDescription, attemptID: attemptID) } }
+        catch {
+            if isCurrent(attemptID) {
+                failJob(video.id, error.localizedDescription, diagnostic: SafetyGuards.diagnosticSummary(for: error), attemptID: attemptID)
+            }
+        }
     }
 
     func runPhotoPrepare(
@@ -359,13 +484,13 @@ extension AppViewModel {
             let liveFP = await photoLibrary.currentRevisionFingerprint(assetID: loaded.id)
             guard isCurrent(attemptID) else { return }
             guard let liveFP else {
-                lastErrorMessage = "The selected photo is no longer available in Photos."
+                recordUserError("The selected photo is no longer available in Photos.", technicalDetails: ["assetNotFound"])
                 return
             }
             if liveFP != loaded.sourceRevisionFingerprint {
                 guard let refreshed = await photoLibrary.fetchPhotoItem(assetID: assetID) else {
                     guard isCurrent(attemptID) else { return }
-                    lastErrorMessage = "The selected photo is no longer available in Photos."
+                    recordUserError("The selected photo is no longer available in Photos.", technicalDetails: ["assetNotFound"])
                     return
                 }
                 guard isCurrent(attemptID) else { return }
@@ -378,7 +503,7 @@ extension AppViewModel {
             photo = fetched
         } else {
             guard isCurrent(attemptID) else { return }
-            lastErrorMessage = "The selected photo is no longer available in Photos."
+            recordUserError("The selected photo is no longer available in Photos.", technicalDetails: ["assetNotFound"])
             return
         }
 
@@ -395,7 +520,7 @@ extension AppViewModel {
         case .proceed:
             break
         case let .ineligible(reason):
-            lastErrorMessage = reason
+            recordUserError(reason, technicalDetails: ["ineligibleMedia"])
             return
         case let .requiresReconfirmation(warnings, revisionChanged):
             activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
@@ -453,7 +578,11 @@ extension AppViewModel {
                 resumedQueueAssetID: resumedQueueAssetID
             ))
         } catch is CancellationError { return }
-        catch { if isCurrent(attemptID) { failJob(photo.id, error.localizedDescription, attemptID: attemptID) } }
+        catch {
+            if isCurrent(attemptID) {
+                failJob(photo.id, error.localizedDescription, diagnostic: SafetyGuards.diagnosticSummary(for: error), attemptID: attemptID)
+            }
+        }
     }
 
     func runQueuedRecord(attemptID: UUID, record: QueueItemRecord) async {
@@ -467,12 +596,15 @@ extension AppViewModel {
                 }
                 guard isCurrent(attemptID) else { return }
                 guard let video else {
-                    failJob(record.id, "The queued video is no longer available in Photos.", attemptID: attemptID)
+                    failJob(record.id, "The queued video is no longer available in Photos.", diagnostic: "assetNotFound", attemptID: attemptID)
                     return
                 }
                 var d = video.descriptor; d.isOnCellular = isOnCellular
                 let elig = MediaEligibility.evaluate(d, codec: record.job.codec)
-                guard elig.canCompress else { failJob(record.id, elig.skipReasons.first?.explanation ?? "This video is no longer eligible for compression.", attemptID: attemptID); return }
+                guard elig.canCompress else {
+                    failJob(record.id, elig.skipReasons.first?.explanation ?? "This video is no longer eligible for compression.", diagnostic: "ineligibleMedia", attemptID: attemptID)
+                    return
+                }
                 if elig.requiresConfirmationBeforeEncode {
                     try? queue.transition(record.id, to: .encoding(progress: 0))
                     try? queue.transition(record.id, to: .interruptedForRestart)
@@ -500,7 +632,12 @@ extension AppViewModel {
                 case .proceed:
                     break
                 case .alreadyWithinCap:
-                    failJob(record.id, "This video is already within the \(record.job.preset.displayName) cap.", attemptID: attemptID)
+                    failJob(
+                        record.id,
+                        "This video is already within the \(record.job.preset.displayName) cap.",
+                        diagnostic: "alreadyWithinCap(preset: \(record.job.preset.rawValue))",
+                        attemptID: attemptID
+                    )
                     return
                 case let .requiresTrim(maxDur, target):
                     try? queue.transition(record.id, to: .encoding(progress: 0))
@@ -531,12 +668,15 @@ extension AppViewModel {
                 }
                 guard isCurrent(attemptID) else { return }
                 guard let photo else {
-                    failJob(record.id, "The queued photo is no longer available in Photos.", attemptID: attemptID)
+                    failJob(record.id, "The queued photo is no longer available in Photos.", diagnostic: "assetNotFound", attemptID: attemptID)
                     return
                 }
                 var d = photo.descriptor; d.isOnCellular = isOnCellular
                 let elig = MediaEligibility.evaluate(d, codec: record.job.codec)
-                guard elig.canCompress else { failJob(record.id, elig.skipReasons.first?.explanation ?? "This photo is no longer eligible for compression.", attemptID: attemptID); return }
+                guard elig.canCompress else {
+                    failJob(record.id, elig.skipReasons.first?.explanation ?? "This photo is no longer eligible for compression.", diagnostic: "ineligibleMedia", attemptID: attemptID)
+                    return
+                }
                 if elig.requiresConfirmationBeforeEncode {
                     try? queue.transition(record.id, to: .encoding(progress: 0))
                     try? queue.transition(record.id, to: .interruptedForRestart)
@@ -565,9 +705,15 @@ extension AppViewModel {
             }
             hasMore = isCurrent(attemptID) && !stoppedOnFailure && queue.orderedItems.contains { $0.state == .queued }
         } catch ShrinkrollServiceError.inCloudRequiresDownload {
-            if isCurrent(attemptID) { failJob(record.id, "Item is now in iCloud. Tap Compress to confirm download.", attemptID: attemptID) }
+            if isCurrent(attemptID) {
+                failJob(record.id, "Item is now in iCloud. Tap Compress to confirm download.", diagnostic: "ShrinkrollServiceError.inCloudRequiresDownload", attemptID: attemptID)
+            }
         } catch is CancellationError { return }
-        catch { if isCurrent(attemptID) { failJob(record.id, error.localizedDescription, attemptID: attemptID) } }
+        catch {
+            if isCurrent(attemptID) {
+                failJob(record.id, error.localizedDescription, diagnostic: SafetyGuards.diagnosticSummary(for: error), attemptID: attemptID)
+            }
+        }
     }
 
     func executeVideoJob(attemptID: UUID, record: QueueItemRecord, sourceURL: URL, video: VideoAssetItem?) async throws {
@@ -589,12 +735,33 @@ extension AppViewModel {
             case let .progress(f): activeProgress = f; activeStatusMessage = "Encoding on device (\(Int((f * 100).rounded()))%)…"; try queue.transition(record.id, to: .encoding(progress: f))
             case .retrying: activeStatusMessage = "Refining bitrate to fit preset cap…"
             case .finished: break
-            case .alreadyWithinCap: failJob(record.id, "This video is already within the \(job.preset.displayName) cap.", attemptID: attemptID); return
-            case let .notSmallerThanOriginal(a, s): failJob(record.id, "Compressed file (\(DecimalByteFormatter.format(a))) was not smaller than original (\(DecimalByteFormatter.format(s))).", attemptID: attemptID); return
-            case let .exceededCap(a, c): failJob(record.id, "Encoded copy (\(DecimalByteFormatter.format(a))) exceeded \(DecimalByteFormatter.format(c)). Try trimming.", attemptID: attemptID); return
-            case let .insufficientSpace(r, a): failJob(record.id, ShrinkrollServiceError.insufficientDiskSpace(requiredBytes: r, availableBytes: a).localizedDescription, attemptID: attemptID); return
+            case .alreadyWithinCap:
+                failJob(record.id, "This video is already within the \(job.preset.displayName) cap.", diagnostic: "alreadyWithinCap(preset: \(job.preset.rawValue))", attemptID: attemptID)
+                return
+            case let .notSmallerThanOriginal(a, s):
+                failJob(
+                    record.id,
+                    "Compressed file (\(DecimalByteFormatter.format(a))) was not smaller than original (\(DecimalByteFormatter.format(s))).",
+                    diagnostic: SafetyGuards.diagnosticCode(for: .notSmallerThanOriginal(outputBytes: a, originalBytes: s)),
+                    attemptID: attemptID
+                )
+                return
+            case let .exceededCap(a, c):
+                failJob(
+                    record.id,
+                    "Encoded copy (\(DecimalByteFormatter.format(a))) exceeded \(DecimalByteFormatter.format(c)). Try trimming.",
+                    diagnostic: SafetyGuards.diagnosticCode(for: .exceededTargetCap(actualBytes: a, targetCapBytes: c)),
+                    attemptID: attemptID
+                )
+                return
+            case let .insufficientSpace(r, a):
+                let spaceErr = ShrinkrollServiceError.insufficientDiskSpace(requiredBytes: r, availableBytes: a)
+                failJob(record.id, spaceErr.localizedDescription, diagnostic: SafetyGuards.diagnosticSummary(for: spaceErr), attemptID: attemptID)
+                return
             case .cancelled: try? queue.transition(record.id, to: .interruptedForRestart); persistQueue(); return
-            case let .failed(reason): failJob(record.id, reason, attemptID: attemptID); return
+            case let .failed(reason):
+                failJob(record.id, reason, diagnostic: "VideoCompressionEngine.failed(\(SafetyGuards.sanitizeDiagnosticText(reason)))", attemptID: attemptID)
+                return
             }
         }
         guard isCurrent(attemptID), let fileURL = tempURL, outputBytes > 0 else { return }
@@ -609,7 +776,12 @@ extension AppViewModel {
         let compressed = try await photoEngine.compressPhoto(imageData: imageData, targetMaxLongEdge: 2560, quality: 0.78, preserveGPS: job.expectation.preserveGPS)
         tempURL = compressed.fileURL; guard isCurrent(attemptID) else { return }
         guard compressed.outputBytes > 0, compressed.outputBytes < job.source.originalBytes else {
-            failJob(record.id, "Compressed file (\(DecimalByteFormatter.format(compressed.outputBytes))) was not smaller than original (\(DecimalByteFormatter.format(job.source.originalBytes))).", attemptID: attemptID)
+            failJob(
+                record.id,
+                "Compressed file (\(DecimalByteFormatter.format(compressed.outputBytes))) was not smaller than original (\(DecimalByteFormatter.format(job.source.originalBytes))).",
+                diagnostic: SafetyGuards.diagnosticCode(for: .notSmallerThanOriginal(outputBytes: compressed.outputBytes, originalBytes: job.source.originalBytes)),
+                attemptID: attemptID
+            )
             return
         }
         let meta = expectedMetadata(for: job, videoOverride: nil, photoOverride: photo)
@@ -630,7 +802,7 @@ extension AppViewModel {
             try? queue.transition(originalID, to: .interruptedDuringSave(placeholderAssetID: nil))
             persistQueue()
             refreshRecoveryItems()
-            lastErrorMessage = msg
+            recordUserError(msg, technicalDetails: ["ShrinkrollServiceError.ambiguousSave"])
             return
         } catch {
             // Reconcile out of `.savingToPhotos` even if this attempt was cancelled during import.
@@ -640,7 +812,7 @@ extension AppViewModel {
             } else {
                 reason = error.localizedDescription
             }
-            try? queue.markSaveFailed(for: originalID, reason: reason)
+            let didMarkFailed = (try? queue.markSaveFailed(for: originalID, reason: reason)) != nil
             do {
                 try SafetyGuards.persistQueueThenRetireJournal(
                     queue: queue,
@@ -652,12 +824,22 @@ extension AppViewModel {
                 journalPlaceholders.removeValue(forKey: originalID)
                 nonDurableSavedIDs.removeAll()
             } catch {
-                lastErrorMessage = "Failed to save queue state: \(error.localizedDescription)"
+                recordUserError(
+                    "Failed to save queue state: \(error.localizedDescription)",
+                    technicalDetails: ["queuePersistenceFailed", SafetyGuards.diagnosticSummary(for: error)],
+                    retryTarget: didMarkFailed ? .batchQueue : .none
+                )
                 refreshRecoveryItems()
                 return
             }
             refreshRecoveryItems()
-            if isCurrent(attemptID) { lastErrorMessage = reason }
+            if isCurrent(attemptID) {
+                recordUserError(
+                    reason,
+                    technicalDetails: [SafetyGuards.diagnosticSummary(for: error)],
+                    retryTarget: didMarkFailed ? .batchQueue : .none
+                )
+            }
             return
         }
 
@@ -669,13 +851,19 @@ extension AppViewModel {
             persistedAfterSave = true
         } catch {
             persistedAfterSave = false
-            lastErrorMessage = "Failed to save queue state: \(error.localizedDescription)"
+            recordUserError(
+                "Failed to save queue state: \(error.localizedDescription)",
+                technicalDetails: ["queuePersistenceFailed", SafetyGuards.diagnosticSummary(for: error)]
+            )
         }
         if saveResult.journalError != nil && !persistedAfterSave {
             nonDurableSavedIDs.insert(savedAssetID)
-            lastErrorMessage = "Could not persist saved-copy recovery record. Original deletion is blocked until queue state saves cleanly."
+            recordUserError(
+                "Could not persist saved-copy recovery record. Original deletion is blocked until queue state saves cleanly.",
+                technicalDetails: ["journalAndQueuePersistenceFailed"]
+            )
         } else if let journalError = saveResult.journalError {
-            lastErrorMessage = journalError
+            recordUserError(journalError, technicalDetails: ["placeholderJournalWriteFailed"])
         }
 
         // If cancelled during Photos commit, do NOT run verification in the cancelled task; park cleanly for independent recovery.
@@ -713,7 +901,10 @@ extension AppViewModel {
             if saveResult.journalError != nil {
                 nonDurableSavedIDs.insert(savedAssetID)
             }
-            lastErrorMessage = "Failed to save queue state: \(error.localizedDescription)"
+            recordUserError(
+                "Failed to save queue state: \(error.localizedDescription)",
+                technicalDetails: ["queuePersistenceFailed", SafetyGuards.diagnosticSummary(for: error)]
+            )
         }
         refreshRecoveryItems()
         switch outcome {
@@ -737,5 +928,347 @@ extension AppViewModel {
         case let .failed(reasons):
             if isCurrent(attemptID) { activeStatusMessage = nil; activeSheet = .defectiveCopy(savedAssetID: savedAssetID, originalAssetID: originalID, reasons: reasons) }
         }
+    }
+
+    func runShareCopyPrepare(
+        attemptID: UUID,
+        context: InterruptedShareCopyContext,
+        allowNetwork: Bool,
+        preResolvedURL: URL?,
+        resolvedSourceFingerprint: String?,
+        reviewedRevisionFingerprint: String?
+    ) async {
+        defer { finishAttemptIfCurrent(attemptID) }
+        guard let targetCapBytes = context.preset.targetCapBytes else {
+            failShareCopy(context, "Share Copy supports Chat 10 MB and Email 25 MB caps only.", diagnostics: ["invalidShareCopyPreset(\(context.preset.rawValue))"])
+            return
+        }
+
+        let video: VideoAssetItem
+        if let loaded = context.preloadedVideo ?? videos.first(where: { $0.id == context.assetID }) {
+            if preResolvedURL == nil {
+                let liveFP = await photoLibrary.currentRevisionFingerprint(assetID: loaded.id)
+                guard isCurrent(attemptID) else { return }
+                guard let liveFP else {
+                    failShareCopy(context, "The selected video is no longer available in Photos.", diagnostics: ["assetNotFound"])
+                    return
+                }
+                if liveFP != loaded.sourceRevisionFingerprint {
+                    guard let refreshed = await photoLibrary.fetchVideoItem(assetID: context.assetID) else {
+                        guard isCurrent(attemptID) else { return }
+                        failShareCopy(context, "The selected video is no longer available in Photos.", diagnostics: ["assetNotFound"])
+                        return
+                    }
+                    guard isCurrent(attemptID) else { return }
+                    video = refreshed
+                } else {
+                    video = loaded
+                }
+            } else {
+                video = loaded
+            }
+        } else if let fetched = await photoLibrary.fetchVideoItem(assetID: context.assetID) {
+            guard isCurrent(attemptID) else { return }
+            video = fetched
+        } else {
+            guard isCurrent(attemptID) else { return }
+            failShareCopy(context, "The selected video is no longer available in Photos.", diagnostics: ["assetNotFound"])
+            return
+        }
+
+        do {
+            if preResolvedURL != nil {
+                let liveFingerprint = await photoLibrary.currentRevisionFingerprint(assetID: video.id)
+                guard isCurrent(attemptID) else { return }
+                guard SafetyGuards.resolvedSourceFingerprintMatches(
+                    expectedFingerprint: resolvedSourceFingerprint,
+                    currentFingerprint: liveFingerprint
+                ), SafetyGuards.resolvedSourceFingerprintMatches(
+                    expectedFingerprint: resolvedSourceFingerprint,
+                    currentFingerprint: video.sourceRevisionFingerprint
+                ) else {
+                    failShareCopy(context, "Video changed in Photos while waiting for confirmation. Please try again.", diagnostics: ["revisionDriftBeforeShareCopy"])
+                    return
+                }
+            }
+
+            var liveDescriptor = video.descriptor
+            liveDescriptor.isOnCellular = isOnCellular
+            let eligibility = MediaEligibility.evaluate(liveDescriptor, codec: context.codec)
+            guard eligibility.canCompress else {
+                failShareCopy(context, eligibility.skipReasons.first?.explanation ?? "This video cannot be compressed.", diagnostics: ["ineligibleMedia"])
+                return
+            }
+            let shareWarnings = eligibility.warnings.filter { warning in
+                if warning == .editedOriginalWillBeReplaced || warning == .rawPlusJpegPair { return false }
+                if allowNetwork,
+                   (warning == .inCloudRequiresDownload || warning == .inCloudCellularDownload),
+                   context.confirmedWarnings.contains(warning)
+                {
+                    return false
+                }
+                return !context.confirmedWarnings.contains(warning)
+            }
+            let revisionChanged = reviewedRevisionFingerprint.map { !$0.isEmpty && $0 != video.sourceRevisionFingerprint } ?? false
+            if revisionChanged || !shareWarnings.isEmpty {
+                inFlightShareCopy = nil
+                activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
+                    id: video.id, title: videoDisplayTitle(video), kind: .video,
+                    intent: .shareCopy,
+                    preset: context.preset, codec: context.codec, preserveGPS: context.includeLocation,
+                    originalBytes: video.knownByteSize,
+                    warnings: shareWarnings.isEmpty ? eligibility.warnings.filter { $0 != .editedOriginalWillBeReplaced && $0 != .rawPlusJpegPair } : shareWarnings,
+                    trimRange: context.trimRange,
+                    confirmedWarnings: revisionChanged ? [] : context.confirmedWarnings,
+                    resolvedLocalURL: nil, resolvedSourceFingerprint: nil,
+                    reviewedRevisionFingerprint: video.sourceRevisionFingerprint
+                ))
+                return
+            }
+
+            activeStatusMessage = allowNetwork ? "Downloading from iCloud…" : "Reading local video…"
+            let sourceURL: URL
+            let resolvedFP: String
+            if let preResolvedURL {
+                sourceURL = preResolvedURL
+                resolvedFP = resolvedSourceFingerprint ?? ""
+            } else {
+                let resolved = try await resolveVideoWithRevision(
+                    id: video.id,
+                    allowNetwork: allowNetwork,
+                    expectedFingerprint: video.sourceRevisionFingerprint,
+                    attemptID: attemptID
+                )
+                sourceURL = resolved.url
+                resolvedFP = resolved.revisionFingerprint
+            }
+            guard isCurrent(attemptID) else { return }
+
+            var working = video
+            if video.isInCloud || !video.hasVerifiedTrackCounts {
+                activeStatusMessage = "Inspecting downloaded video…"
+                let probeExpectedFP = preResolvedURL != nil ? (resolvedSourceFingerprint ?? "") : resolvedFP
+                working = try await photoLibrary.probeResolvedVideo(
+                    url: sourceURL,
+                    asset: video,
+                    expectedFingerprint: probeExpectedFP
+                )
+                guard isCurrent(attemptID) else { return }
+                if let idx = videos.firstIndex(where: { $0.id == working.id }) { videos[idx] = working }
+                var d = working.descriptor; d.isOnCellular = isOnCellular
+                let postElig = MediaEligibility.evaluate(d, codec: context.codec)
+                guard postElig.canCompress else {
+                    failShareCopy(context, postElig.skipReasons.first?.explanation ?? "This video cannot be compressed.", diagnostics: ["ineligibleAfterProbe"])
+                    return
+                }
+                let postWarnings = postElig.warnings.filter {
+                    $0 != .inCloudRequiresDownload
+                        && $0 != .inCloudCellularDownload
+                        && $0 != .editedOriginalWillBeReplaced
+                        && $0 != .rawPlusJpegPair
+                        && !context.confirmedWarnings.contains($0)
+                }
+                if !postWarnings.isEmpty {
+                    inFlightShareCopy = nil
+                    activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
+                        id: working.id, title: videoDisplayTitle(working), kind: .video,
+                        intent: .shareCopy,
+                        preset: context.preset, codec: context.codec, preserveGPS: context.includeLocation,
+                        originalBytes: working.knownByteSize, warnings: postWarnings,
+                        trimRange: context.trimRange, confirmedWarnings: context.confirmedWarnings,
+                        resolvedLocalURL: sourceURL,
+                        resolvedSourceFingerprint: working.sourceRevisionFingerprint,
+                        reviewedRevisionFingerprint: working.sourceRevisionFingerprint
+                    ))
+                    return
+                }
+            } else {
+                guard SafetyGuards.resolvedSourceFingerprintMatches(
+                    expectedFingerprint: video.sourceRevisionFingerprint,
+                    currentFingerprint: resolvedFP
+                ) else {
+                    failShareCopy(context, "Video changed in Photos while preparing Share Copy. Please try again.", diagnostics: ["revisionMismatchOnResolve"])
+                    return
+                }
+            }
+
+            if case let .presentTrimSheet(maxDur, target, _, exceededBytes) = SafetyGuards.evaluateShareCopyFeasibility(
+                preset: context.preset,
+                knownByteSize: working.knownByteSize,
+                durationSeconds: working.durationSeconds,
+                hasAudio: working.audioTrackCount > 0,
+                trimRange: context.trimRange
+            ) {
+                inFlightShareCopy = nil
+                activeSheet = .trim(TrimPromptContext(
+                    id: working.id, title: videoDisplayTitle(working),
+                    intent: .shareCopy,
+                    sourceDuration: working.durationSeconds, maxDurationSeconds: maxDur,
+                    targetCapBytes: target, preset: context.preset,
+                    codec: context.codec, preserveGPS: context.includeLocation,
+                    confirmedWarnings: context.confirmedWarnings,
+                    resolvedLocalURL: sourceURL,
+                    resolvedSourceFingerprint: working.sourceRevisionFingerprint,
+                    resolvedVideo: working,
+                    exceededActualBytes: exceededBytes
+                ))
+                return
+            }
+
+            let attemptedDuration = context.trimRange?.durationSeconds ?? working.durationSeconds
+            var exportedTempURL: URL?
+            for await event in await videoEngine.compressVideo(
+                sourceURL: sourceURL,
+                preset: context.preset,
+                codec: context.codec,
+                sourceBytes: working.knownByteSize ?? 0,
+                trimRange: context.trimRange,
+                preserveGPS: context.includeLocation,
+                enforceSmallerThanSource: false,
+                fallbackLocation: context.includeLocation ? working.location : nil,
+                tempFilePrefix: "shrinkroll-share-"
+            ) {
+                if case let .finished(url, _, _) = event {
+                    await videoEngine.claimFinishedExport(url)
+                    guard isCurrent(attemptID) else {
+                        try? FileManager.default.removeItem(at: url)
+                        return
+                    }
+                    exportedTempURL = url
+                    continue
+                }
+                guard isCurrent(attemptID) else { return }
+                switch event {
+                case let .progress(f):
+                    activeProgress = f
+                    activeStatusMessage = "Encoding Share Copy (\(Int((f * 100).rounded()))%)…"
+                case .retrying:
+                    activeStatusMessage = "Refining bitrate to fit \(context.preset.displayName) cap…"
+                case .finished, .alreadyWithinCap, .notSmallerThanOriginal:
+                    break
+                case let .exceededCap(actual, cap):
+                    inFlightShareCopy = nil
+                    if case let .presentTrimSheet(maxDur, target, _, exceededBytes) = SafetyGuards.evaluateShareCopyExceededCap(
+                        preset: context.preset,
+                        sourceDurationSeconds: working.durationSeconds,
+                        attemptedDurationSeconds: attemptedDuration,
+                        hasAudio: working.audioTrackCount > 0,
+                        actualBytes: actual,
+                        targetCapBytes: cap
+                    ) {
+                        activeSheet = .trim(TrimPromptContext(
+                            id: working.id, title: videoDisplayTitle(working),
+                            intent: .shareCopy,
+                            sourceDuration: working.durationSeconds, maxDurationSeconds: maxDur,
+                            targetCapBytes: target, preset: context.preset,
+                            codec: context.codec, preserveGPS: context.includeLocation,
+                            confirmedWarnings: context.confirmedWarnings,
+                            resolvedLocalURL: sourceURL,
+                            resolvedSourceFingerprint: working.sourceRevisionFingerprint,
+                            resolvedVideo: working,
+                            exceededActualBytes: exceededBytes
+                        ))
+                    }
+                    return
+                case let .insufficientSpace(req, avail):
+                    failShareCopy(
+                        context,
+                        ShrinkrollServiceError.insufficientDiskSpace(requiredBytes: req, availableBytes: avail).localizedDescription,
+                        diagnostics: ["insufficientDiskSpace(requiredBytes: \(req), availableBytes: \(avail))"]
+                    )
+                    return
+                case .cancelled:
+                    return
+                case let .failed(reason):
+                    failShareCopy(context, reason, diagnostics: ["VideoCompressionEngine.failed(\(SafetyGuards.sanitizeDiagnosticText(reason)))"])
+                    return
+                }
+            }
+
+            guard isCurrent(attemptID), let finalTempURL = exportedTempURL else {
+                if let stray = exportedTempURL { try? FileManager.default.removeItem(at: stray) }
+                return
+            }
+
+            activeStatusMessage = "Verifying Share Copy…"
+            let sourceInspection = await VideoCompressionEngine.inspectShareCopyTempFile(at: sourceURL)
+            let sourceHasLocation = (working.location != nil)
+                || sourceInspection.hasLocationMetadata
+                || sourceInspection.locationMetadataReadFailed
+            let verification = await VideoCompressionEngine.verifyShareCopyTempFile(
+                at: finalTempURL,
+                assetID: working.id,
+                sourceDurationSeconds: working.durationSeconds,
+                sourceVideoTrackCount: max(1, working.videoTrackCount),
+                sourceAudioTrackCount: working.audioTrackCount,
+                sourceHasLocation: sourceHasLocation,
+                targetCapBytes: targetCapBytes,
+                includeLocation: context.includeLocation,
+                trimRange: context.trimRange
+            )
+            guard isCurrent(attemptID) else {
+                try? FileManager.default.removeItem(at: finalTempURL)
+                return
+            }
+
+            switch verification {
+            case let .passed(shareReceipt):
+                inFlightShareCopy = nil
+                interruptedShareCopy = nil
+                activeProgress = 1.0
+                activeStatusMessage = nil
+                presentVerifiedShareCopy(ReadyShareCopyItem(
+                    id: UUID(),
+                    assetID: working.id,
+                    title: videoDisplayTitle(working),
+                    fileURL: finalTempURL,
+                    outputBytes: shareReceipt.outputBytes,
+                    targetCapBytes: shareReceipt.targetCapBytes,
+                    preset: context.preset,
+                    codec: context.codec,
+                    includeLocation: shareReceipt.includeLocation,
+                    wasTrimmed: shareReceipt.wasTrimmed
+                ))
+            case let .failed(reasons):
+                try? FileManager.default.removeItem(at: finalTempURL)
+                failShareCopy(
+                    context,
+                    "Temporary Share Copy did not pass pre-share verification. Your original video in Photos was untouched.",
+                    diagnostics: reasons.map(SafetyGuards.diagnosticCode)
+                )
+            }
+        } catch ShrinkrollServiceError.inCloudRequiresDownload where !allowNetwork {
+            guard isCurrent(attemptID) else { return }
+            inFlightShareCopy = nil
+            cellularStatus = await photoLibrary.checkCellularStatus()
+            var d = video.descriptor; d.isInCloud = true; d.isOnCellular = (cellularStatus == .cellular)
+            var warnings = MediaEligibility.evaluate(d, codec: context.codec).warnings.filter {
+                $0 != .editedOriginalWillBeReplaced && $0 != .rawPlusJpegPair && !context.confirmedWarnings.contains($0)
+            }
+            if !warnings.contains(.inCloudRequiresDownload) { warnings.append(.inCloudRequiresDownload) }
+            if (cellularStatus == .cellular || cellularStatus == .unknown), !warnings.contains(.inCloudCellularDownload) {
+                warnings.append(.inCloudCellularDownload)
+            }
+            activeSheet = .preEncodeConfirm(PendingEncodeConfirmation(
+                id: video.id, title: videoDisplayTitle(video), kind: .video,
+                intent: .shareCopy,
+                preset: context.preset, codec: context.codec, preserveGPS: context.includeLocation,
+                originalBytes: video.knownByteSize, warnings: warnings,
+                trimRange: context.trimRange, confirmedWarnings: context.confirmedWarnings,
+                reviewedRevisionFingerprint: video.sourceRevisionFingerprint
+            ))
+        } catch is CancellationError {
+            return
+        } catch {
+            if isCurrent(attemptID) {
+                failShareCopy(context, error.localizedDescription, diagnostics: [SafetyGuards.diagnosticSummary(for: error)])
+            }
+        }
+    }
+
+    private func failShareCopy(_ context: InterruptedShareCopyContext, _ message: String, diagnostics: [String]) {
+        inFlightShareCopy = nil
+        retryableShareCopyFailure = context
+        recordUserError(message, technicalDetails: diagnostics, retryTarget: .shareCopy(videoID: context.assetID))
     }
 }

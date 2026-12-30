@@ -168,7 +168,10 @@ public actor VideoCompressionEngine {
 
     public func compressVideo(
         sourceURL: URL, preset: CompressionPreset, codec: VideoCodec,
-        sourceBytes: Int64, trimRange: TrimRange?, preserveGPS: Bool
+        sourceBytes: Int64, trimRange: TrimRange?, preserveGPS: Bool,
+        enforceSmallerThanSource: Bool = true,
+        fallbackLocation: Coordinate2D? = nil,
+        tempFilePrefix: String = "shrinkroll-video-"
     ) -> AsyncStream<CompressionProgressEvent> {
         cancelCurrent()
         let streamID = UUID()
@@ -183,6 +186,9 @@ public actor VideoCompressionEngine {
             await Self.executePipeline(
                 sourceURL: sourceURL, preset: preset, codec: codec, sourceBytes: sourceBytes,
                 trimRange: trimRange, preserveGPS: preserveGPS,
+                enforceSmallerThanSource: enforceSmallerThanSource,
+                fallbackLocation: fallbackLocation,
+                tempFilePrefix: tempFilePrefix,
                 streamID: streamID, unclaimedExports: registry,
                 cancelFlag: localCancelFlag, channel: channel
             )
@@ -219,6 +225,7 @@ public actor VideoCompressionEngine {
         let width: Int, height: Int, videoBitrateBps: Int, audioBitrateBps: Int
         let preserveHDR: Bool, inspection: SourceInspection
         let timeRangeStartSeconds: TimeInterval, timeRangeDurationSeconds: TimeInterval, preserveGPS: Bool
+        let fallbackLocation: Coordinate2D?
     }
 
     // MARK: - Pipeline Execution
@@ -226,6 +233,9 @@ public actor VideoCompressionEngine {
     private nonisolated static func executePipeline(
         sourceURL: URL, preset: CompressionPreset, codec: VideoCodec,
         sourceBytes: Int64, trimRange: TrimRange?, preserveGPS: Bool,
+        enforceSmallerThanSource: Bool,
+        fallbackLocation: Coordinate2D?,
+        tempFilePrefix: String,
         streamID: UUID, unclaimedExports: OSAllocatedUnfairLock<[UUID: URL]>,
         cancelFlag: OSAllocatedUnfairLock<Bool>,
         channel: EventChannel
@@ -233,7 +243,7 @@ public actor VideoCompressionEngine {
         defer { channel.finish() }
         if isCancelled(cancelFlag) { channel.yield(.cancelled); return }
 
-        if trimRange == nil, let targetCap = preset.targetCapBytes,
+        if enforceSmallerThanSource, trimRange == nil, let targetCap = preset.targetCapBytes,
            BitrateCalculator.isAlreadyWithinCap(sourceBytes: sourceBytes, targetCapBytes: targetCap) {
             channel.yield(.alreadyWithinCap); return
         }
@@ -256,9 +266,10 @@ public actor VideoCompressionEngine {
         var currentVideoBitrate: Int; let audioBitrate: Int; let estimatedOutputBytes: Int64
 
         if let targetCapBytes = preset.targetCapBytes {
+            let calcSourceBytes: Int64? = (trimRange == nil && enforceSmallerThanSource) ? sourceBytes : nil
             switch BitrateCalculator.calculate(
                 durationSeconds: effectiveDuration, targetCapBytes: targetCapBytes,
-                hasAudio: inspection.hasAudio, sourceBytes: trimRange == nil ? sourceBytes : nil
+                hasAudio: inspection.hasAudio, sourceBytes: calcSourceBytes
             ) {
             case .cannotFit(let maxDuration, _):
                 channel.yield(.failed("Clip is too long for \(DecimalByteFormatter.format(targetCapBytes)). Trim to \(Int(maxDuration))s or shorter.")); return
@@ -296,16 +307,18 @@ public actor VideoCompressionEngine {
         let fileExtension = preserveHDR ? "mov" : "mp4"
 
         var isRetry = false
+        let safePrefix = tempFilePrefix.hasPrefix("shrinkroll-") ? tempFilePrefix : "shrinkroll-video-"
         while true {
             if isCancelled(cancelFlag) { channel.yield(.cancelled); return }
             let outputURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("shrinkroll-video-\(UUID().uuidString)")
+                .appendingPathComponent("\(safePrefix)\(UUID().uuidString)")
                 .appendingPathExtension(fileExtension)
             let config = EncodeConfig(
                 sourceURL: sourceURL, outputURL: outputURL, fileType: fileType, codec: codec,
                 width: outWidth, height: outHeight, videoBitrateBps: currentVideoBitrate, audioBitrateBps: audioBitrate,
                 preserveHDR: preserveHDR, inspection: inspection,
-                timeRangeStartSeconds: startSeconds, timeRangeDurationSeconds: effectiveDuration, preserveGPS: preserveGPS
+                timeRangeStartSeconds: startSeconds, timeRangeDurationSeconds: effectiveDuration,
+                preserveGPS: preserveGPS, fallbackLocation: fallbackLocation
             )
 
             do {
@@ -326,6 +339,7 @@ public actor VideoCompressionEngine {
                 ) {
                 case .compliant(let bytes, _):
                     await finalizeAndEmit(outputURL: outputURL, outputBytes: bytes, sourceBytes: sourceBytes,
+                                          enforceSmallerThanSource: enforceSmallerThanSource,
                                           preserveGPS: preserveGPS, expectedHDRTransfer: preserveHDR ? inspection.hdrTransferFunction : nil,
                                           streamID: streamID, unclaimedExports: unclaimedExports,
                                           cancelFlag: cancelFlag, channel: channel)
@@ -340,6 +354,7 @@ public actor VideoCompressionEngine {
                 }
             } else {
                 await finalizeAndEmit(outputURL: outputURL, outputBytes: actualBytes, sourceBytes: sourceBytes,
+                                      enforceSmallerThanSource: enforceSmallerThanSource,
                                       preserveGPS: preserveGPS, expectedHDRTransfer: preserveHDR ? inspection.hdrTransferFunction : nil,
                                       streamID: streamID, unclaimedExports: unclaimedExports,
                                       cancelFlag: cancelFlag, channel: channel)
@@ -349,7 +364,9 @@ public actor VideoCompressionEngine {
     }
 
     private nonisolated static func finalizeAndEmit(
-        outputURL: URL, outputBytes: Int64, sourceBytes: Int64, preserveGPS: Bool,
+        outputURL: URL, outputBytes: Int64, sourceBytes: Int64,
+        enforceSmallerThanSource: Bool,
+        preserveGPS: Bool,
         expectedHDRTransfer: String?,
         streamID: UUID, unclaimedExports: OSAllocatedUnfairLock<[UUID: URL]>,
         cancelFlag: OSAllocatedUnfairLock<Bool>, channel: EventChannel
@@ -357,7 +374,7 @@ public actor VideoCompressionEngine {
         guard outputBytes > 0 else {
             removeFileIfExists(outputURL); channel.yield(.failed("Encoded video output was empty.")); return
         }
-        if sourceBytes > 0 && outputBytes >= sourceBytes {
+        if enforceSmallerThanSource && sourceBytes > 0 && outputBytes >= sourceBytes {
             removeFileIfExists(outputURL); channel.yield(.notSmallerThanOriginal(actualBytes: outputBytes, sourceBytes: sourceBytes)); return
         }
         if !preserveGPS {
@@ -489,7 +506,14 @@ public actor VideoCompressionEngine {
 
         let writer = try AVAssetWriter(outputURL: config.outputURL, fileType: config.fileType)
         writer.shouldOptimizeForNetworkUse = true
-        writer.metadata = filteredMetadata(from: sourceMetadata, preserveGPS: config.preserveGPS)
+        let sourceLocationISO = await extractISO6709LocationString(from: asset, preloadedItems: sourceMetadata)
+        writer.metadata = buildOutputMetadata(
+            from: sourceMetadata,
+            preserveGPS: config.preserveGPS,
+            fileType: config.fileType,
+            fallbackLocation: config.fallbackLocation,
+            sourceLocationISO6709: sourceLocationISO
+        )
 
         let videoSettings = try buildVideoWriterSettings(config: config)
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
@@ -621,10 +645,34 @@ public actor VideoCompressionEngine {
         return nil
     }
 
-    public nonisolated static func detectHDRTransferLabel(from descriptions: [CMFormatDescription]) -> String? {
-        let hasDolbyVision = descriptions.contains {
-            CMFormatDescriptionGetMediaSubType($0) == kCMVideoCodecType_DolbyVisionHEVC
+    public nonisolated static func hasDolbyVisionConfigurationBox(in description: CMFormatDescription) -> Bool {
+        let subType = CMFormatDescriptionGetMediaSubType(description)
+        let dvSubTypes: Set<FourCharCode> = [
+            kCMVideoCodecType_DolbyVisionHEVC,
+            0x6476_6865, // 'dvhe'
+            0x6476_6831, // 'dvh1'
+            0x6461_7631, // 'dav1'
+        ]
+        if dvSubTypes.contains(subType) {
+            return true
         }
+        guard let ext = CMFormatDescriptionGetExtensions(description) as? [String: Any] else {
+            return false
+        }
+        let dvBoxKeys: Set<String> = ["dvcC", "dvvC", "dvwC"]
+        if ext.keys.contains(where: { dvBoxKeys.contains($0) }) {
+            return true
+        }
+        if let atoms = ext[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String] as? [String: Any],
+           atoms.keys.contains(where: { dvBoxKeys.contains($0) })
+        {
+            return true
+        }
+        return false
+    }
+
+    public nonisolated static func detectHDRTransferLabel(from descriptions: [CMFormatDescription]) -> String? {
+        let hasDolbyVision = descriptions.contains(where: hasDolbyVisionConfigurationBox(in:))
         var baseTransfer: String?
         for desc in descriptions {
             guard let ext = CMFormatDescriptionGetExtensions(desc) as? [CFString: Any],
@@ -652,8 +700,164 @@ public actor VideoCompressionEngine {
         return detectHDRTransferLabel(from: descs)
     }
 
-    private nonisolated static func filteredMetadata(from items: [AVMetadataItem], preserveGPS: Bool) -> [AVMetadataItem] {
-        preserveGPS ? items : items.filter { $0.commonKey == .commonKeyCreationDate }
+    public nonisolated static func inspectShareCopyTempFile(at url: URL) async -> ShareCopyTempDescriptor {
+        let existsLocally = FileManager.default.fileExists(atPath: url.path)
+        let outputBytes = fileSizeBytes(at: url)
+        guard existsLocally, outputBytes > 0 else {
+            return ShareCopyTempDescriptor(
+                existsLocally: existsLocally,
+                isPlayable: false,
+                outputBytes: outputBytes,
+                durationSeconds: nil,
+                videoTrackCount: 0,
+                playableAudioTrackCount: 0,
+                hasLocationMetadata: false,
+                locationMetadataReadFailed: false
+            )
+        }
+        let locationState = await inspectLocationMetadataState(url: url)
+        let asset = AVURLAsset(url: url)
+        guard let (isPlayable, duration, tracks) = try? await asset.load(.isPlayable, .duration, .tracks) else {
+            return ShareCopyTempDescriptor(
+                existsLocally: true,
+                isPlayable: false,
+                outputBytes: outputBytes,
+                durationSeconds: nil,
+                videoTrackCount: 0,
+                playableAudioTrackCount: 0,
+                hasLocationMetadata: locationState.hasLocation,
+                locationMetadataReadFailed: locationState.readFailed
+            )
+        }
+        let rawDuration = CMTimeGetSeconds(duration)
+        let validDuration = (rawDuration.isFinite && rawDuration > 0) ? rawDuration : nil
+        var videoCount = 0
+        var playableAudioCount = 0
+        for track in tracks {
+            if track.mediaType == .video {
+                let decodable = (try? await track.load(.isDecodable)) ?? true
+                if decodable { videoCount += 1 }
+            } else if track.mediaType == .audio {
+                let playable = (try? await track.load(.isPlayable)) == true
+                let durSecs = (try? await track.load(.timeRange)).map { CMTimeGetSeconds($0.duration) } ?? 0
+                if playable && durSecs.isFinite && durSecs > 0 {
+                    playableAudioCount += 1
+                }
+            }
+        }
+        return ShareCopyTempDescriptor(
+            existsLocally: true,
+            isPlayable: isPlayable && videoCount >= 1,
+            outputBytes: outputBytes,
+            durationSeconds: validDuration,
+            videoTrackCount: videoCount,
+            playableAudioTrackCount: playableAudioCount,
+            hasLocationMetadata: locationState.hasLocation,
+            locationMetadataReadFailed: locationState.readFailed
+        )
+    }
+
+    private nonisolated static func inspectLocationMetadataState(url: URL) async -> (hasLocation: Bool, readFailed: Bool) {
+        do {
+            let hasLocation = try await hasLocationMetadata(url: url)
+            return (hasLocation: hasLocation, readFailed: false)
+        } catch {
+            return (hasLocation: false, readFailed: true)
+        }
+    }
+
+    public nonisolated static func verifyShareCopyTempFile(
+        at url: URL,
+        assetID: String,
+        sourceDurationSeconds: TimeInterval,
+        sourceVideoTrackCount: Int = 1,
+        sourceAudioTrackCount: Int,
+        sourceHasLocation: Bool,
+        targetCapBytes: Int64,
+        includeLocation: Bool,
+        trimRange: TrimRange? = nil
+    ) async -> ShareCopyVerificationOutcome {
+        let descriptor = await inspectShareCopyTempFile(at: url)
+        return PostSaveVerifier.verifyShareCopy(
+            assetID: assetID,
+            sourceDurationSeconds: sourceDurationSeconds,
+            sourceVideoTrackCount: sourceVideoTrackCount,
+            sourceAudioTrackCount: sourceAudioTrackCount,
+            sourceHasLocation: sourceHasLocation,
+            temp: descriptor,
+            targetCapBytes: targetCapBytes,
+            includeLocation: includeLocation,
+            trimRange: trimRange
+        )
+    }
+
+    private nonisolated static func extractISO6709LocationString(
+        from asset: AVURLAsset,
+        preloadedItems: [AVMetadataItem]
+    ) async -> String? {
+        for item in preloadedItems where isLocationMetadataItem(item) {
+            if let str = try? await item.load(.stringValue), !str.isEmpty {
+                return str
+            }
+        }
+        if let commonItems = try? await asset.load(.commonMetadata) {
+            for item in commonItems where isLocationMetadataItem(item) {
+                if let str = try? await item.load(.stringValue), !str.isEmpty {
+                    return str
+                }
+            }
+        }
+        if let formats = try? await asset.load(.availableMetadataFormats) {
+            for format in formats {
+                if let items = try? await asset.loadMetadata(for: format) {
+                    for item in items where isLocationMetadataItem(item) {
+                        if let str = try? await item.load(.stringValue), !str.isEmpty {
+                            return str
+                        }
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func formatISO6709(_ coordinate: Coordinate2D) -> String? {
+        guard coordinate.isValid else { return nil }
+        return String(
+            format: "%+08.4f%+09.4f/",
+            locale: Locale(identifier: "en_US_POSIX"),
+            coordinate.latitude,
+            coordinate.longitude
+        )
+    }
+
+    private nonisolated static func buildOutputMetadata(
+        from items: [AVMetadataItem],
+        preserveGPS: Bool,
+        fileType: AVFileType,
+        fallbackLocation: Coordinate2D?,
+        sourceLocationISO6709: String?
+    ) -> [AVMetadataItem] {
+        guard preserveGPS else {
+            return items.filter { $0.commonKey == .commonKeyCreationDate }
+        }
+        var output = items
+        let isoString = sourceLocationISO6709 ?? fallbackLocation.flatMap(formatISO6709)
+        if let isoString, !isoString.isEmpty {
+            if fileType == .mp4 {
+                let udtaLoc = AVMutableMetadataItem()
+                udtaLoc.identifier = .quickTimeUserDataLocationISO6709
+                udtaLoc.value = isoString as NSString
+                output.append(udtaLoc)
+            } else if !output.contains(where: isLocationMetadataItem) {
+                let qtLoc = AVMutableMetadataItem()
+                qtLoc.identifier = .quickTimeMetadataLocationISO6709
+                qtLoc.value = isoString as NSString
+                qtLoc.dataType = kCMMetadataBaseDataType_UTF8 as String
+                output.append(qtLoc)
+            }
+        }
+        return output
     }
 
     private nonisolated static func hasLocationMetadata(url: URL) async throws -> Bool {

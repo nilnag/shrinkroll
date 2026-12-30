@@ -1,14 +1,21 @@
 import ShrinkrollCore
 import SwiftUI
+import UIKit
 
 struct VideosTabView: View {
     @Environment(AppViewModel.self) private var viewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var isBatchSelecting = false
     @State private var selectedVideoIDs: Set<String> = []
     @State private var isQueueExpanded = false
+
+    private var usesRegularGrid: Bool {
+        horizontalSizeClass == .regular && !dynamicTypeSize.isAccessibilitySize
+    }
 
     var body: some View {
         NavigationStack {
@@ -23,17 +30,29 @@ struct VideosTabView: View {
                 }
             }
             .navigationTitle("Shrinkroll")
+            .background(
+                ActivityShareHostView(request: viewModel.activeShareSheetRequest) { completedRequest, completed in
+                    viewModel.clearActiveShareSheetRequest(matching: completedRequest.token)
+                    viewModel.handleShareSheetCompletion(
+                        itemID: completedRequest.itemID,
+                        completed: completed,
+                        requestToken: completedRequest.token
+                    )
+                }
+            )
             .toolbar {
                 if viewModel.authState == .authorized || viewModel.authState == .limited {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            isBatchSelecting.toggle()
-                            if !isBatchSelecting { selectedVideoIDs.removeAll() }
-                        } label: {
-                            Text(isBatchSelecting ? "Done" : "Select")
-                                .frame(minWidth: 44, minHeight: 44)
+                    if viewModel.selectedVideoIntent == .saveAndFreeSpace {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button {
+                                isBatchSelecting.toggle()
+                                if !isBatchSelecting { selectedVideoIDs.removeAll() }
+                            } label: {
+                                Text(isBatchSelecting ? "Done" : "Select")
+                                    .frame(minWidth: 44, minHeight: 44)
+                            }
+                            .disabled(viewModel.isEncoding)
                         }
-                        .disabled(viewModel.isEncoding)
                     }
 
                     ToolbarItem(placement: .topBarTrailing) {
@@ -56,7 +75,7 @@ struct VideosTabView: View {
             VStack(spacing: 20) {
                 Image(systemName: "film.stack")
                     .font(.system(size: 52))
-                    .foregroundStyle(ShrinkrollPalette.slateAccent)
+                    .foregroundStyle(ShrinkrollPalette.terracottaAccent)
                     .padding(.top, 36)
                     .accessibilityHidden(true)
 
@@ -66,11 +85,11 @@ struct VideosTabView: View {
 
                 Text(
                     isDenied
-                        ? "Allow Photos access in Settings so Shrinkroll can inspect video sizes locally and save verified compressed copies."
-                        : "Shrinkroll works 100% locally on your device. Every compressed video is saved and verified before you ever choose to move the original to Recently Deleted."
+                        ? "Allow Photos access in Settings so Shrinkroll can inspect video sizes locally, share compact copies, and save verified replacements."
+                        : "Shrinkroll works 100% locally on your device. Share size-capped video copies without altering originals, or verify replacements before moving originals to Recently Deleted."
                 )
                 .font(.body)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(ShrinkrollPalette.mutedText)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal)
 
@@ -79,77 +98,194 @@ struct VideosTabView: View {
                         viewModel.openSystemSettings()
                     } label: {
                         Text("Open Settings")
+                            .foregroundStyle(Color.white)
                             .frame(minHeight: 44)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 14)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(ShrinkrollPalette.slateButton)
+                    .tint(ShrinkrollPalette.terracottaButton)
                 } else {
                     Button {
                         Task { await viewModel.requestPhotosAccess() }
                     } label: {
                         Text("Allow Photos Access")
+                            .foregroundStyle(Color.white)
                             .frame(minHeight: 44)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 14)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(ShrinkrollPalette.slateButton)
+                    .tint(ShrinkrollPalette.terracottaButton)
                 }
             }
+            .frame(maxWidth: 560)
             .padding()
+            .frame(maxWidth: .infinity)
         }
+        .background(Color(uiColor: .systemGroupedBackground))
     }
 
     private var authorizedContent: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
-                CompressionStatusBannersView()
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    CompressionStatusBannersView()
 
-                presetSelectorCard
+                    if let readyItem = viewModel.readyShareCopy {
+                        readyToShareCard(readyItem)
+                    }
 
-                if isBatchSelecting {
-                    batchActionBar
-                }
+                    intentAndPresetCard
 
-                if viewModel.activeQueueCount > 0 {
-                    activeQueueCard
-                }
+                    if isBatchSelecting && viewModel.selectedVideoIntent == .saveAndFreeSpace {
+                        batchActionBar
+                    }
 
-                HStack {
-                    Text("Videos (Largest First)")
-                        .font(.headline)
-                    Spacer()
                     if viewModel.activeQueueCount > 0 {
-                        StatusBadgePill(
-                            text: "Queue: \(viewModel.activeQueueCount)",
-                            tint: ShrinkrollPalette.pineAccent
-                        )
+                        activeQueueCard
                     }
-                    Text("\(viewModel.sortedVideosLargestFirst.count)")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
 
-                if viewModel.isLoadingLibrary && viewModel.videos.isEmpty {
-                    ProgressView("Loading library…")
-                        .frame(maxWidth: .infinity, minHeight: 120)
-                } else if viewModel.sortedVideosLargestFirst.isEmpty {
-                    ContentUnavailableView(
-                        "No Videos Found",
-                        systemImage: "film",
-                        description: Text("Videos from your Photos library will appear here sorted largest first.")
-                    )
-                } else {
-                    ForEach(viewModel.sortedVideosLargestFirst) { video in
-                        videoRow(video)
+                    HStack {
+                        Text("Videos (Largest First)")
+                            .font(.headline)
+                        Spacer()
+                        if viewModel.activeQueueCount > 0 {
+                            StatusBadgePill(
+                                text: "Queue: \(viewModel.activeQueueCount)",
+                                tint: ShrinkrollPalette.jadeAccent
+                            )
+                        }
+                        Text("\(viewModel.sortedVideosLargestFirst.count)")
+                            .font(.subheadline)
+                            .foregroundStyle(ShrinkrollPalette.mutedText)
+                            .monospacedDigit()
                     }
+
+                    if viewModel.isLoadingLibrary && viewModel.videos.isEmpty {
+                        ProgressView("Loading library…")
+                            .frame(maxWidth: .infinity, minHeight: 120)
+                    } else if viewModel.sortedVideosLargestFirst.isEmpty {
+                        ContentUnavailableView(
+                            "No Videos Found",
+                            systemImage: "film",
+                            description: Text("Videos from your Photos library will appear here sorted largest first.")
+                        )
+                    } else if usesRegularGrid {
+                        LazyVGrid(
+                            columns: [GridItem(.adaptive(minimum: 360), spacing: 14)],
+                            alignment: .leading,
+                            spacing: 14
+                        ) {
+                            ForEach(viewModel.sortedVideosLargestFirst) { video in
+                                videoRow(video)
+                            }
+                        }
+                    } else {
+                        ForEach(viewModel.sortedVideosLargestFirst) { video in
+                            videoRow(video)
+                        }
+                    }
+
+                    #if DEBUG
+                    if viewModel.demoScrollVideosToBottom {
+                        Color.clear
+                            .frame(height: 1)
+                            .id("videos-bottom-anchor")
+                    }
+                    #endif
+                }
+                .frame(maxWidth: usesRegularGrid ? 980 : .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            #if DEBUG
+            .onAppear {
+                if viewModel.demoScrollVideosToBottom {
+                    scrollProxy.scrollTo("videos-bottom-anchor", anchor: .bottom)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            #endif
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+    }
+
+    private func readyToShareCard(_ item: ReadyShareCopyItem) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Ready to share", systemImage: "checkmark.seal.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(ShrinkrollPalette.jadeAccent)
+                        .fixedSize(horizontal: false, vertical: true)
+                    StatusBadgePill(
+                        text: item.locationStatusLabel,
+                        tint: item.includeLocation ? ShrinkrollPalette.cautionAccent : ShrinkrollPalette.jadeAccent,
+                        systemImage: item.includeLocation ? "location.fill" : "location.slash.fill"
+                    )
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                HStack(alignment: .center, spacing: 8) {
+                    Label("Ready to share", systemImage: "checkmark.seal.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(ShrinkrollPalette.jadeAccent)
+                    Spacer()
+                    StatusBadgePill(
+                        text: item.locationStatusLabel,
+                        tint: item.includeLocation ? ShrinkrollPalette.cautionAccent : ShrinkrollPalette.jadeAccent,
+                        systemImage: item.includeLocation ? "location.fill" : "location.slash.fill"
+                    )
+                }
+            }
+
+            Text("\(item.title) • \(DecimalByteFormatter.format(item.outputBytes)) (\(item.preset.displayName))")
+                .font(.footnote.weight(.medium))
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text("Original untouched in Photos. Temporary copy is verified playable and cap-compliant.")
+                .font(.caption)
+                .foregroundStyle(ShrinkrollPalette.mutedText)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 8) {
+                    shareReadyButtons
+                }
+            } else {
+                HStack(spacing: 10) {
+                    shareReadyButtons
+                }
+            }
+        }
+        .padding(14)
+        .background(ShrinkrollPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(ShrinkrollPalette.jadeAccent.opacity(0.42), lineWidth: 1.5)
+        )
+    }
+
+    @ViewBuilder
+    private var shareReadyButtons: some View {
+        Button {
+            viewModel.shareReadyCopyAgain()
+        } label: {
+            Label("Share Again", systemImage: "square.and.arrow.up")
+                .foregroundStyle(Color.white)
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(ShrinkrollPalette.terracottaButton)
+
+        Button(role: .destructive) {
+            viewModel.discardReadyShareCopy()
+        } label: {
+            Text("Done (Discard Temp Copy)")
+                .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .tint(ShrinkrollPalette.mutedText)
     }
 
     private var activeQueueCard: some View {
@@ -158,7 +294,7 @@ struct VideosTabView: View {
                 ForEach(viewModel.activeQueueItems) { record in
                     HStack(spacing: 10) {
                         Image(systemName: record.job.source.kind == .video ? "film" : "photo")
-                            .foregroundStyle(ShrinkrollPalette.slateAccent)
+                            .foregroundStyle(ShrinkrollPalette.terracottaAccent)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(queueItemTitle(record))
@@ -166,13 +302,13 @@ struct VideosTabView: View {
                                 .lineLimit(1)
                             Text("\(record.job.preset.displayName) • \(DecimalByteFormatter.format(record.job.source.originalBytes))")
                                 .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(ShrinkrollPalette.mutedText)
                                 .monospacedDigit()
                         }
                         Spacer(minLength: 4)
                         StatusBadgePill(
                             text: AppSystemHelpers.queueStateLabel(for: record.state),
-                            tint: ShrinkrollPalette.pineAccent
+                            tint: ShrinkrollPalette.jadeAccent
                         )
                     }
                     .padding(.vertical, 2)
@@ -182,7 +318,7 @@ struct VideosTabView: View {
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: "list.bullet.rectangle")
-                    .foregroundStyle(ShrinkrollPalette.pineAccent)
+                    .foregroundStyle(ShrinkrollPalette.terracottaAccent)
                     .accessibilityHidden(true)
                 Text("Active Queue (\(viewModel.activeQueueCount))")
                     .font(.subheadline.weight(.semibold))
@@ -224,11 +360,12 @@ struct VideosTabView: View {
                 viewModel.prepareBatchVideoCompression(ordered)
             } label: {
                 Text("Queue Selected")
+                    .foregroundStyle(Color.white)
                     .frame(minHeight: 44)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 12)
             }
             .buttonStyle(.borderedProminent)
-            .tint(ShrinkrollPalette.pineButton)
+            .tint(ShrinkrollPalette.terracottaButton)
             .disabled(selectedVideoIDs.isEmpty || viewModel.isEncoding)
         }
         .padding(12)
@@ -239,21 +376,63 @@ struct VideosTabView: View {
         )
     }
 
-    private var presetSelectorCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private var intentAndPresetCard: some View {
+        let intentBinding = Binding<VideoCompressionIntent>(
+            get: { viewModel.selectedVideoIntent },
+            set: { newIntent in
+                if newIntent == .shareCopy {
+                    isBatchSelecting = false
+                    selectedVideoIDs.removeAll()
+                }
+                if reduceMotion {
+                    viewModel.setVideoIntent(newIntent)
+                } else {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        viewModel.setVideoIntent(newIntent)
+                    }
+                }
+            }
+        )
+
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Compression Presets")
+                Text("Video Workflow")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                StatusBadgePill(text: viewModel.defaultCodec.displayName, tint: ShrinkrollPalette.slateAccent)
+                StatusBadgePill(text: viewModel.defaultCodec.displayName, tint: ShrinkrollPalette.terracottaAccent)
             }
 
+            Picker("Video Workflow", selection: intentBinding) {
+                ForEach(VideoCompressionIntent.allCases, id: \.self) { intent in
+                    Text(intent.displayName).tag(intent)
+                }
+            }
+            .pickerStyle(.segmented)
+            .disabled(viewModel.isEncoding)
+
+            Text(
+                viewModel.selectedVideoIntent == .shareCopy
+                    ? "Exports a verified temporary copy straight to the Share Sheet. Your original in Photos stays untouched."
+                    : "Saves a compressed copy to Photos, verifies playability and metadata locally, then offers 30-day Recently Deleted cleanup."
+            )
+            .font(.footnote)
+            .foregroundStyle(ShrinkrollPalette.mutedText)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+
+            Text("Compression Presets")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(ShrinkrollPalette.mutedText)
+
+            let availablePresets = viewModel.selectedVideoIntent.availablePresets
             let presetColumns = dynamicTypeSize.isAccessibilitySize
                 ? [GridItem(.flexible())]
                 : [GridItem(.adaptive(minimum: 140), spacing: 8)]
             LazyVGrid(columns: presetColumns, spacing: 8) {
-                ForEach(CompressionPreset.allCases, id: \.self) { preset in
+                ForEach(availablePresets, id: \.self) { preset in
                     let isSelected = viewModel.selectedPreset == preset
+                    let highContrast = colorSchemeContrast == .increased
                     Button {
                         if reduceMotion {
                             viewModel.selectedPreset = preset
@@ -264,16 +443,27 @@ struct VideosTabView: View {
                         }
                     } label: {
                         Text(preset.displayName)
-                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                            .foregroundStyle(isSelected ? Color.white : ShrinkrollPalette.slateAccent)
+                            .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? Color.white : ShrinkrollPalette.terracottaAccent)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .background(
-                                isSelected ? ShrinkrollPalette.slateButton : ShrinkrollPalette.slateAccent.opacity(0.1),
+                                isSelected
+                                    ? ShrinkrollPalette.terracottaButton
+                                    : ShrinkrollPalette.terracottaAccent.opacity(highContrast ? 0.0 : 0.10),
                                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .strokeBorder(
+                                        isSelected
+                                            ? ShrinkrollPalette.terracottaButton
+                                            : ShrinkrollPalette.terracottaAccent.opacity(highContrast ? 0.68 : 0.28),
+                                        lineWidth: highContrast && !isSelected ? 1.5 : 1
+                                    )
                             )
                     }
                     .accessibilityAddTraits(isSelected ? [.isSelected] : [])
@@ -282,8 +472,12 @@ struct VideosTabView: View {
 
             Text(presetDetailText(viewModel.selectedPreset))
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(ShrinkrollPalette.mutedText)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if viewModel.selectedVideoIntent == .shareCopy {
+                shareCopyLocationControl
+            }
         }
         .padding(14)
         .background(ShrinkrollPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -293,11 +487,65 @@ struct VideosTabView: View {
         )
     }
 
+    private var shareCopyLocationControl: some View {
+        let included = viewModel.shareCopyIncludeLocation
+        return VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    StatusBadgePill(
+                        text: included ? "Location included" : "Location removed",
+                        tint: included ? ShrinkrollPalette.cautionAccent : ShrinkrollPalette.jadeAccent,
+                        systemImage: included ? "location.fill" : "location.slash.fill"
+                    )
+                    .fixedSize(horizontal: false, vertical: true)
+
+                    Button {
+                        viewModel.toggleShareCopyLocation()
+                    } label: {
+                        Text(included ? "Remove Location" : "Include Location")
+                            .font(.footnote.weight(.semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(ShrinkrollPalette.terracottaAccent)
+                    .accessibilityLabel(included ? "Location included. Double-tap to switch to Location removed." : "Location removed. Double-tap to switch to Location included.")
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                HStack(spacing: 10) {
+                    StatusBadgePill(
+                        text: included ? "Location included" : "Location removed",
+                        tint: included ? ShrinkrollPalette.cautionAccent : ShrinkrollPalette.jadeAccent,
+                        systemImage: included ? "location.fill" : "location.slash.fill"
+                    )
+                    Spacer(minLength: 4)
+                    Button {
+                        viewModel.toggleShareCopyLocation()
+                    } label: {
+                        Text(included ? "Remove Location" : "Include Location")
+                            .font(.footnote.weight(.semibold))
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(ShrinkrollPalette.terracottaAccent)
+                    .accessibilityLabel(included ? "Location included. Double-tap to switch to Location removed." : "Location removed. Double-tap to switch to Location included.")
+                }
+            }
+            Text("Share Copy strips GPS coordinates by default even when library Preserve GPS is on.")
+                .font(.caption)
+                .foregroundStyle(ShrinkrollPalette.mutedText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private func videoRow(_ video: VideoAssetItem) -> some View {
         let eligibility = viewModel.eligibility(for: video)
         let sizeText = video.knownByteSize.map { DecimalByteFormatter.format($0) }
             ?? (video.isInCloud ? "In iCloud — size unknown" : "Size unavailable")
         let isSelected = selectedVideoIDs.contains(video.id)
+        let isShareCopy = viewModel.selectedVideoIntent == .shareCopy
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
@@ -310,16 +558,18 @@ struct VideosTabView: View {
 
                     Text("\(sizeText) • \(formatDuration(video.durationSeconds))")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(ShrinkrollPalette.mutedText)
                         .monospacedDigit()
 
                     HStack(spacing: 6) {
                         if video.isHDR {
-                            StatusBadgePill(text: "HDR", tint: ShrinkrollPalette.slateAccent)
+                            StatusBadgePill(text: "HDR", tint: ShrinkrollPalette.terracottaAccent)
                         }
                         if let skip = eligibility.skipReasons.first {
                             StatusBadgePill(text: skip.badgeText, tint: ShrinkrollPalette.cautionAccent)
-                        } else if let warning = eligibility.warnings.first {
+                        } else if let warning = eligibility.warnings.first,
+                                  !(isShareCopy && (warning == .editedOriginalWillBeReplaced || warning == .rawPlusJpegPair))
+                        {
                             StatusBadgePill(text: warning.title, tint: ShrinkrollPalette.cautionAccent)
                         }
                     }
@@ -331,9 +581,9 @@ struct VideosTabView: View {
             if let skip = eligibility.skipReasons.first {
                 Text(skip.explanation)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ShrinkrollPalette.mutedText)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if isBatchSelecting {
+            } else if isBatchSelecting && !isShareCopy {
                 Button {
                     if isSelected { selectedVideoIDs.remove(video.id) }
                     else { selectedVideoIDs.insert(video.id) }
@@ -345,27 +595,34 @@ struct VideosTabView: View {
                     .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.bordered)
-                .tint(isSelected ? ShrinkrollPalette.pineAccent : ShrinkrollPalette.slateAccent)
+                .tint(isSelected ? ShrinkrollPalette.jadeAccent : ShrinkrollPalette.terracottaAccent)
             } else {
                 Button {
                     viewModel.prepareVideoCompression(video)
                 } label: {
                     Label(
-                        "Compress with \(viewModel.selectedPreset.displayName)",
-                        systemImage: "arrow.down.right.and.arrow.up.left"
+                        isShareCopy
+                            ? "Share \(viewModel.selectedPreset.displayName) Copy"
+                            : "Compress with \(viewModel.selectedPreset.displayName)",
+                        systemImage: isShareCopy ? "square.and.arrow.up" : "arrow.down.right.and.arrow.up.left"
                     )
+                    .foregroundStyle(Color.white)
                     .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(ShrinkrollPalette.pineButton)
+                .tint(ShrinkrollPalette.terracottaButton)
                 .disabled(viewModel.isEncoding)
             }
         }
         .padding(12)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
         .background(ShrinkrollPalette.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(isSelected ? ShrinkrollPalette.pineAccent : ShrinkrollPalette.border, lineWidth: isSelected ? 1.5 : 1)
+                .strokeBorder(
+                    isSelected ? ShrinkrollPalette.jadeAccent : ShrinkrollPalette.border,
+                    lineWidth: isSelected ? 1.5 : 1
+                )
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel(videoAccessibilityLabel(video: video, sizeText: sizeText, eligibility: eligibility))
@@ -390,11 +647,11 @@ struct VideosTabView: View {
     private func presetDetailText(_ preset: CompressionPreset) -> String {
         switch preset {
         case .chat10MB:
-            return "Targets under 10.0 MB (decimal) with 92% safety headroom and post-encode size verification."
+            return "Targets ≤ 10.0 MB decimal (10,000,000 bytes) with 92% safety headroom and post-encode verification."
         case .email25MB:
-            return "Targets under 25.0 MB (decimal) for email attachments with post-encode size verification."
+            return "Targets ≤ 25.0 MB decimal (25,000,000 bytes) for email attachments with post-encode verification."
         case .balanced1080p:
-            return "Balances sharp 1080p quality with substantial file-size savings."
+            return "Balances sharp 1080p quality with substantial library file-size savings."
         case .maxSave720p:
             return "Maximum storage savings at 720p while preserving audio and metadata."
         }
@@ -405,5 +662,140 @@ struct VideosTabView: View {
         let mins = total / 60
         let secs = total % 60
         return String(format: "%d:%02d", mins, secs)
+    }
+}
+
+/// Persistent UIKit host mounted outside lazy containers so `UIActivityViewController` presents reliably
+/// even when scrolled deep inside `LazyVStack` or on the initial window-attachment tick, across iPhone sheets and iPadOS popovers.
+@MainActor
+private final class ActivitySharePresenterViewController: UIViewController {
+    var pendingRequest: ShareSheetPresentationRequest?
+    var onComplete: (@MainActor (ShareSheetPresentationRequest, Bool) -> Void)?
+    private(set) var lastPresentedToken: UUID?
+    private weak var activeActivityController: UIActivityViewController?
+    private var deferredRetryScheduled = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        presentIfNeeded()
+    }
+
+    override func didMove(toParent parent: UIViewController?) {
+        super.didMove(toParent: parent)
+        if parent != nil {
+            presentIfNeeded()
+        }
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        presentIfNeeded()
+    }
+
+    func configure(
+        request: ShareSheetPresentationRequest?,
+        onComplete: @escaping @MainActor (ShareSheetPresentationRequest, Bool) -> Void
+    ) {
+        self.pendingRequest = request
+        self.onComplete = onComplete
+        presentIfNeeded()
+    }
+
+    func presentIfNeeded() {
+        guard let request = pendingRequest,
+              request.token != lastPresentedToken
+        else {
+            return
+        }
+        guard isViewLoaded,
+              let window = view.window,
+              activeActivityController == nil,
+              presentedViewController == nil
+        else {
+            return
+        }
+        if isHierarchyBusyPresentingOrDismissing(in: window) {
+            scheduleDeferredPresentationRetry()
+            return
+        }
+        guard FileManager.default.fileExists(atPath: request.fileURL.path) else {
+            lastPresentedToken = request.token
+            pendingRequest = nil
+            let callback = onComplete
+            Task { @MainActor in
+                callback?(request, false)
+            }
+            return
+        }
+
+        let activityVC = UIActivityViewController(activityItems: [request.fileURL], applicationActivities: nil)
+        if let popover = activityVC.popoverPresentationController {
+            popover.sourceView = view
+            let bounds = view.bounds
+            popover.sourceRect = CGRect(
+                x: bounds.width > 0 ? bounds.midX : 1,
+                y: bounds.height > 0 ? bounds.midY : 1,
+                width: 1,
+                height: 1
+            )
+            popover.permittedArrowDirections = [.up, .down]
+        }
+
+        lastPresentedToken = request.token
+        activeActivityController = activityVC
+        let capturedRequest = request
+        activityVC.completionWithItemsHandler = { [weak self] _, completed, _, _ in
+            Task { @MainActor in
+                if self?.pendingRequest?.token == capturedRequest.token {
+                    self?.pendingRequest = nil
+                }
+                self?.activeActivityController = nil
+                self?.onComplete?(capturedRequest, completed)
+            }
+        }
+        present(activityVC, animated: true)
+    }
+
+    private func isHierarchyBusyPresentingOrDismissing(in window: UIWindow) -> Bool {
+        var cursor: UIViewController? = self
+        while let current = cursor {
+            if current.isBeingPresented || current.isBeingDismissed || current.presentedViewController != nil {
+                return true
+            }
+            cursor = current.parent
+        }
+        return window.rootViewController?.presentedViewController != nil
+    }
+
+    private func scheduleDeferredPresentationRetry() {
+        guard !deferredRetryScheduled else { return }
+        deferredRetryScheduled = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard let self else { return }
+            self.deferredRetryScheduled = false
+            self.presentIfNeeded()
+        }
+    }
+}
+
+private struct ActivityShareHostView: UIViewControllerRepresentable {
+    let request: ShareSheetPresentationRequest?
+    let onComplete: @MainActor (ShareSheetPresentationRequest, Bool) -> Void
+
+    func makeUIViewController(context: Context) -> ActivitySharePresenterViewController {
+        let controller = ActivitySharePresenterViewController()
+        controller.configure(request: request, onComplete: onComplete)
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: ActivitySharePresenterViewController, context: Context) {
+        uiViewController.configure(request: request, onComplete: onComplete)
     }
 }
