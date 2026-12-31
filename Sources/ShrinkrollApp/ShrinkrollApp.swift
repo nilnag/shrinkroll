@@ -195,10 +195,10 @@ enum ShrinkrollPalette {
         light: (0x75, 0x43, 0x00), lightHigh: (0x59, 0x31, 0x00),
         dark: (0xF0, 0xBC, 0x54), darkHigh: (0xFF, 0xD2, 0x75)
     )
-    /// Danger / Destructive — Ember Crimson (`#9C1E19`, `#7A100C`, `#FF857D`, `#FFA6A1`).
+    /// Danger / Destructive — Ember Crimson (`#9C1E19`, `#7A100C`, `#FF857D`, `#FFB8B3`).
     static let dangerAccent = adaptive(
         light: (0x9C, 0x1E, 0x19), lightHigh: (0x7A, 0x10, 0x0C),
-        dark: (0xFF, 0x85, 0x7D), darkHigh: (0xFF, 0xA6, 0xA1)
+        dark: (0xFF, 0x85, 0x7D), darkHigh: (0xFF, 0xB8, 0xB3)
     )
     /// Supporting Muted Caption (`#544840`, `#3A302A`, `#B5AAA0`, `#D8CFC7`).
     static let mutedText = adaptive(
@@ -747,7 +747,7 @@ enum DemoFixtures {
         case "trust": tab = 2; sheet = nil
         case "triage": tab = 1; sheet = nil
         case "verified": tab = 0; sheet = makeVerifiedSheet(captionOSAvailable: captionOSAvailable, date: base)
-        case "share_sheet": tab = 0; sheet = nil
+        case "share_sheet", "share_copy_ready": tab = 0; sheet = nil
         default: tab = 0; sheet = nil
         }
         return Snapshot(videos: videos, photos: photos, similarGroups: groups, ledger: ledger, activeTab: tab, photosSegment: .triage, activeSheet: sheet)

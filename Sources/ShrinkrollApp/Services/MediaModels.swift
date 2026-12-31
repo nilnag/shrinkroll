@@ -292,7 +292,7 @@ public enum CompressionProgressEvent: Sendable, Equatable {
     case notSmallerThanOriginal(actualBytes: Int64, sourceBytes: Int64)
     case exceededCap(actualBytes: Int64, targetCapBytes: Int64)
     case insufficientSpace(requiredBytes: Int64, availableBytes: Int64)
-    case failed(String)
+    case failed(String, diagnosticCode: String)
     case cancelled
 }
 
@@ -450,13 +450,22 @@ public struct ShareCopySessionState: Sendable, Equatable {
         _ item: ReadyShareCopyItem,
         removeFile: (URL) -> Void = { try? FileManager.default.removeItem(at: $0) }
     ) -> ShareSheetPresentationRequest {
+        stageReadyCopy(item, removeFile: removeFile)
+        let request = ShareSheetPresentationRequest(token: UUID(), itemID: item.id, fileURL: item.fileURL)
+        activeRequest = request
+        return request
+    }
+
+    /// Stages a verified temporary Share Copy item as `readyItem` without presenting the Share Sheet yet.
+    public mutating func stageReadyCopy(
+        _ item: ReadyShareCopyItem,
+        removeFile: (URL) -> Void = { try? FileManager.default.removeItem(at: $0) }
+    ) {
         if let previous = readyItem, previous.fileURL != item.fileURL {
             removeFile(previous.fileURL)
         }
         readyItem = item
-        let request = ShareSheetPresentationRequest(token: UUID(), itemID: item.id, fileURL: item.fileURL)
-        activeRequest = request
-        return request
+        activeRequest = nil
     }
 
     public mutating func shareAgain(
@@ -517,6 +526,13 @@ public struct ShareCopySessionState: Sendable, Equatable {
             includeLocation = false
         }
     }
+
+    public mutating func discardReadyCopy(
+        forLaunchingIntent intent: VideoCompressionIntent,
+        removeFile: (URL) -> Void = { try? FileManager.default.removeItem(at: $0) }
+    ) {
+        discardReadyCopy(resetIncludeLocation: intent != .shareCopy, removeFile: removeFile)
+    }
 }
 
 /// Independent preset memory per video workflow so visiting `Share Copy` (`Chat 10 MB`) never clobbers `Balanced 1080p` in `Save & Free Space`.
@@ -564,9 +580,9 @@ public struct WorkflowPresetSelection: Sendable, Equatable {
     }
 }
 
-/// Explicit source associated with the currently displayed error banner so `Retry` never triggers an unrelated job.
+/// Explicit source associated with the currently displayed error banner so `Retry` and `Dismiss` never touch an unrelated job.
 public enum ErrorBannerRetryTarget: Sendable, Equatable {
     case none
     case shareCopy(videoID: String)
-    case batchQueue
+    case batchQueue(itemIDs: [String])
 }

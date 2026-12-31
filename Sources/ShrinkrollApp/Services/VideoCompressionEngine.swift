@@ -251,13 +251,16 @@ public actor VideoCompressionEngine {
         let inspection: SourceInspection
         do { inspection = try await inspectSource(url: sourceURL) }
         catch is CancellationError { channel.yield(.cancelled); return }
-        catch { channel.yield(.failed(error.localizedDescription)); return }
+        catch {
+            channel.yield(.failed(error.localizedDescription, diagnosticCode: SafetyGuards.diagnosticSummary(for: error)))
+            return
+        }
 
         let startSeconds: TimeInterval, effectiveDuration: TimeInterval
         if let trimRange {
             let clampedEnd = min(trimRange.endSeconds, inspection.durationSeconds)
             guard clampedEnd > trimRange.startSeconds else {
-                channel.yield(.failed("Selected trim range is outside the video duration.")); return
+                channel.yield(.failed("Selected trim range is outside the video duration.", diagnosticCode: "VideoCompressionEngine.trimRangeOutOfBounds")); return
             }
             startSeconds = trimRange.startSeconds; effectiveDuration = clampedEnd - trimRange.startSeconds
         } else { startSeconds = 0; effectiveDuration = inspection.durationSeconds }
@@ -272,7 +275,7 @@ public actor VideoCompressionEngine {
                 hasAudio: inspection.hasAudio, sourceBytes: calcSourceBytes
             ) {
             case .cannotFit(let maxDuration, _):
-                channel.yield(.failed("Clip is too long for \(DecimalByteFormatter.format(targetCapBytes)). Trim to \(Int(maxDuration))s or shorter.")); return
+                channel.yield(.failed("Clip is too long for \(DecimalByteFormatter.format(targetCapBytes)). Trim to \(Int(maxDuration))s or shorter.", diagnosticCode: "VideoCompressionEngine.cannotFitCap")); return
             case .fit(let videoBps, let audioBps, let estBytes):
                 currentVideoBitrate = videoBps; audioBitrate = audioBps; estimatedOutputBytes = estBytes
             }
@@ -326,7 +329,9 @@ public actor VideoCompressionEngine {
             } catch is CancellationError {
                 removeFileIfExists(outputURL); channel.yield(.cancelled); return
             } catch {
-                removeFileIfExists(outputURL); channel.yield(.failed(error.localizedDescription)); return
+                removeFileIfExists(outputURL)
+                channel.yield(.failed(error.localizedDescription, diagnosticCode: SafetyGuards.diagnosticSummary(for: error)))
+                return
             }
 
             if isCancelled(cancelFlag) { removeFileIfExists(outputURL); channel.yield(.cancelled); return }
@@ -350,7 +355,7 @@ public actor VideoCompressionEngine {
                 case .exceededCap(let overBytes, let capBytes):
                     removeFileIfExists(outputURL); channel.yield(.exceededCap(actualBytes: overBytes, targetCapBytes: capBytes)); return
                 case .invalidOutput:
-                    removeFileIfExists(outputURL); channel.yield(.failed("Encoded video output was empty.")); return
+                    removeFileIfExists(outputURL); channel.yield(.failed("Encoded video output was empty.", diagnosticCode: "VideoCompressionEngine.emptyOutput")); return
                 }
             } else {
                 await finalizeAndEmit(outputURL: outputURL, outputBytes: actualBytes, sourceBytes: sourceBytes,
@@ -372,7 +377,7 @@ public actor VideoCompressionEngine {
         cancelFlag: OSAllocatedUnfairLock<Bool>, channel: EventChannel
     ) async {
         guard outputBytes > 0 else {
-            removeFileIfExists(outputURL); channel.yield(.failed("Encoded video output was empty.")); return
+            removeFileIfExists(outputURL); channel.yield(.failed("Encoded video output was empty.", diagnosticCode: "VideoCompressionEngine.emptyOutput")); return
         }
         if enforceSmallerThanSource && sourceBytes > 0 && outputBytes >= sourceBytes {
             removeFileIfExists(outputURL); channel.yield(.notSmallerThanOriginal(actualBytes: outputBytes, sourceBytes: sourceBytes)); return
@@ -381,11 +386,15 @@ public actor VideoCompressionEngine {
             do {
                 if try await hasLocationMetadata(url: outputURL) {
                     removeFileIfExists(outputURL)
-                    channel.yield(.failed(ShrinkrollServiceError.metadataStripFailed("Location metadata remained in exported video.").localizedDescription)); return
+                    let stripErr = ShrinkrollServiceError.metadataStripFailed("Location metadata remained in exported video.")
+                    channel.yield(.failed(stripErr.localizedDescription, diagnosticCode: SafetyGuards.diagnosticSummary(for: stripErr)))
+                    return
                 }
             } catch {
                 removeFileIfExists(outputURL)
-                channel.yield(.failed(ShrinkrollServiceError.metadataStripFailed(error.localizedDescription).localizedDescription)); return
+                let stripErr = ShrinkrollServiceError.metadataStripFailed(error.localizedDescription)
+                channel.yield(.failed(stripErr.localizedDescription, diagnosticCode: SafetyGuards.diagnosticSummary(for: stripErr)))
+                return
             }
         }
         if isCancelled(cancelFlag) { removeFileIfExists(outputURL); channel.yield(.cancelled); return }

@@ -24,6 +24,7 @@ struct CompressionSheetsRouter: View {
 struct PreEncodeConfirmationSheet: View {
     @Environment(AppViewModel.self) private var viewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let confirmation: PendingEncodeConfirmation
 
     var body: some View {
@@ -31,19 +32,13 @@ struct PreEncodeConfirmationSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Text(confirmation.title).font(.headline)
-                    HStack(spacing: 8) {
-                        if confirmation.kind == .video {
-                            StatusBadgePill(
-                                text: confirmation.intent.displayName,
-                                tint: confirmation.intent == .shareCopy ? ShrinkrollPalette.jadeAccent : ShrinkrollPalette.terracottaAccent
-                            )
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 8) {
+                            confirmationBadges
                         }
-                        StatusBadgePill(text: confirmation.preset.displayName, tint: ShrinkrollPalette.terracottaAccent)
-                        if confirmation.kind == .video {
-                            StatusBadgePill(text: confirmation.codec.displayName, tint: ShrinkrollPalette.jadeAccent)
-                        }
-                        if let bytes = confirmation.originalBytes {
-                            StatusBadgePill(text: DecimalByteFormatter.format(bytes), tint: ShrinkrollPalette.terracottaAccent)
+                    } else {
+                        HStack(spacing: 8) {
+                            confirmationBadges
                         }
                     }
                     if confirmation.kind == .video && confirmation.intent == .shareCopy {
@@ -95,11 +90,29 @@ struct PreEncodeConfirmationSheet: View {
             }
         }
     }
+
+    @ViewBuilder
+    private var confirmationBadges: some View {
+        if confirmation.kind == .video {
+            StatusBadgePill(
+                text: confirmation.intent.displayName,
+                tint: confirmation.intent == .shareCopy ? ShrinkrollPalette.jadeAccent : ShrinkrollPalette.terracottaAccent
+            )
+        }
+        StatusBadgePill(text: confirmation.preset.displayName, tint: ShrinkrollPalette.terracottaAccent)
+        if confirmation.kind == .video {
+            StatusBadgePill(text: confirmation.codec.displayName, tint: ShrinkrollPalette.jadeAccent)
+        }
+        if let bytes = confirmation.originalBytes {
+            StatusBadgePill(text: DecimalByteFormatter.format(bytes), tint: ShrinkrollPalette.terracottaAccent)
+        }
+    }
 }
 
 struct TrimRequiredSheet: View {
     @Environment(AppViewModel.self) private var viewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let context: TrimPromptContext
     @State private var startSeconds: Double = 0
     @State private var endSeconds: Double = 1
@@ -120,13 +133,14 @@ struct TrimRequiredSheet: View {
                         tint: ShrinkrollPalette.cautionAccent
                     )
                     if context.intent == .shareCopy {
-                        HStack(spacing: 8) {
-                            StatusBadgePill(text: "Share Copy", tint: ShrinkrollPalette.terracottaAccent)
-                            StatusBadgePill(
-                                text: context.preserveGPS ? "Location included" : "Location removed",
-                                tint: context.preserveGPS ? ShrinkrollPalette.cautionAccent : ShrinkrollPalette.jadeAccent,
-                                systemImage: context.preserveGPS ? "location.fill" : "location.slash.fill"
-                            )
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 8) {
+                                shareCopyTrimBadges
+                            }
+                        } else {
+                            HStack(spacing: 8) {
+                                shareCopyTrimBadges
+                            }
                         }
                     }
                     VStack(alignment: .leading, spacing: 8) {
@@ -209,6 +223,16 @@ struct TrimRequiredSheet: View {
         }
     }
 
+    @ViewBuilder
+    private var shareCopyTrimBadges: some View {
+        StatusBadgePill(text: "Share Copy", tint: ShrinkrollPalette.terracottaAccent)
+        StatusBadgePill(
+            text: context.preserveGPS ? "Location included" : "Location removed",
+            tint: context.preserveGPS ? ShrinkrollPalette.cautionAccent : ShrinkrollPalette.jadeAccent,
+            systemImage: context.preserveGPS ? "location.fill" : "location.slash.fill"
+        )
+    }
+
     private func formatSeconds(_ value: TimeInterval) -> String {
         let total = max(0, Int(value.rounded()))
         return String(format: "%d:%02d", total / 60, total % 60)
@@ -218,6 +242,7 @@ struct TrimRequiredSheet: View {
 struct BeforeAfterPreviewSheet: View {
     @Environment(AppViewModel.self) private var viewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -266,6 +291,7 @@ struct BeforeAfterPreviewSheet: View {
                             pane("After", DecimalByteFormatter.format(outputBytes), ShrinkrollPalette.jadeAccent, compressedPlayer, compressedImage)
                         }
                     }
+                    let highContrast = colorSchemeContrast == .increased
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Savings: \(DecimalByteFormatter.format(savedBytes)) (\(percentSaved)% smaller)")
                             .font(.headline).foregroundStyle(ShrinkrollPalette.jadeAccent).monospacedDigit()
@@ -273,7 +299,17 @@ struct BeforeAfterPreviewSheet: View {
                             .font(.footnote).foregroundStyle(ShrinkrollPalette.mutedText)
                     }
                     .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(ShrinkrollPalette.jadeAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(
+                        ShrinkrollPalette.jadeAccent.opacity(highContrast ? 0.0 : 0.10),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(
+                                ShrinkrollPalette.jadeAccent.opacity(highContrast ? 0.68 : 0.32),
+                                lineWidth: highContrast ? 1.5 : 1
+                            )
+                    )
                     Button {
                         if let receipt { viewModel.returnToVerification(for: receipt) } else { dismiss() }
                     } label: {

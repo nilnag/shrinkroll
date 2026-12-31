@@ -54,6 +54,7 @@ final class AppViewModel {
     var isDemoMode = false
     #if DEBUG
     var demoScrollVideosToBottom = false
+    @ObservationIgnored var demoPendingScrolledSharePresentation = false
     #endif
     var isLoadingLibrary = false
     var isScanningSimilar = false
@@ -123,10 +124,13 @@ final class AppViewModel {
             )
             isDemoMode = true; authState = .authorized; videos = snap.videos; photos = snap.photos; similarGroups = snap.similarGroups
             ledger = snap.ledger; activeTab = snap.activeTab; selectedPhotosSegment = snap.photosSegment; activeSheet = snap.activeSheet
-            if demoScreen == "share_sheet" {
+            if demoScreen == "share_sheet" || demoScreen == "share_copy_ready" {
                 workflowPresets.setIntent(.shareCopy)
                 workflowPresets.setPreset(.chat10MB, for: .shareCopy)
-                demoScrollVideosToBottom = scrollBottom
+                if demoScreen == "share_sheet" {
+                    demoScrollVideosToBottom = scrollBottom
+                    demoPendingScrolledSharePresentation = scrollBottom
+                }
             }
             rebuildTriageModel(from: photos); return
         }
@@ -156,7 +160,7 @@ final class AppViewModel {
     var canRetryLastFailure: Bool {
         SafetyGuards.canRetryErrorBanner(
             target: errorBannerRetryTarget,
-            hasFailedQueueItems: !failedQueueItems.isEmpty,
+            failedQueueIDs: failedQueueItems.map(\.id),
             retryableShareCopyAssetID: retryableShareCopyFailure?.assetID
         )
     }
@@ -197,8 +201,9 @@ final class AppViewModel {
         hasBootstrapped = true
         #if DEBUG
         if isDemoMode {
-            if ProcessInfo.processInfo.environment["SHRINKROLL_DEMO_SCREEN"] == "share_sheet" {
-                await seedDemoShareSheetIfNeeded()
+            let demoScreen = ProcessInfo.processInfo.environment["SHRINKROLL_DEMO_SCREEN"]
+            if demoScreen == "share_sheet" || demoScreen == "share_copy_ready" {
+                await seedDemoShareCopyIfNeeded(screen: demoScreen)
             }
             return
         }
@@ -210,10 +215,7 @@ final class AppViewModel {
         if authState == .authorized || authState == .limited { await reloadMediaLibrary() }
     }
     #if DEBUG
-    private func seedDemoShareSheetIfNeeded() async {
-        if demoScrollVideosToBottom {
-            try? await Task.sleep(for: .milliseconds(220))
-        }
+    private func seedDemoShareCopyIfNeeded(screen: String?) async {
         let targetVideo = (demoScrollVideosToBottom ? sortedVideosLargestFirst.last : sortedVideosLargestFirst.first)
         let assetID = targetVideo?.id ?? "demo-v1"
         let title = targetVideo.map(videoDisplayTitle) ?? "Coastal Trail 4K HDR"
@@ -224,8 +226,18 @@ final class AppViewModel {
             codec: defaultCodec,
             includeLocation: false
         ) {
-            presentVerifiedShareCopy(item)
+            if screen == "share_copy_ready" || demoScrollVideosToBottom {
+                shareCopySession.stageReadyCopy(item)
+            } else {
+                presentVerifiedShareCopy(item)
+            }
         }
+    }
+
+    func presentStagedDemoShareSheetIfNeeded() {
+        guard demoPendingScrolledSharePresentation, readyShareCopy != nil else { return }
+        demoPendingScrolledSharePresentation = false
+        shareReadyCopyAgain()
     }
     #endif
     func requestPhotosAccess() async { guard !isDemoMode else { return }; authState = await photoLibrary.requestAuthorization(); startLibraryObserverIfNeeded(); if authState == .authorized || authState == .limited { await reloadMediaLibrary() } }
@@ -767,12 +779,16 @@ final class AppViewModel {
     }
     func dismissErrorBanner() {
         let target = errorBannerRetryTarget
-        let failed = failedQueueItems
+        let failedIDs = failedQueueItems.map(\.id)
         clearErrorState()
-        guard target == .batchQueue else { return }
+        let idsToRemove = SafetyGuards.resolveErrorBannerDismissQueueRemovalIDs(
+            target: target,
+            failedQueueIDs: failedIDs
+        )
+        guard !idsToRemove.isEmpty else { return }
         var removed = false
-        for record in failed {
-            if (try? queue.removeItem(for: record.id)) != nil {
+        for id in idsToRemove {
+            if (try? queue.removeItem(for: id)) != nil {
                 removed = true
             }
         }

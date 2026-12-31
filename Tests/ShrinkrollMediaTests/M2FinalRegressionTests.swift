@@ -1015,6 +1015,7 @@ final class M2FinalRegressionTests: XCTestCase {
 
         let lightSurfaces = [(255, 255, 255), (242, 242, 247)]
         let darkSurfaces = [(0, 0, 0), (28, 28, 30), (44, 44, 46)]
+        let darkHighSurfaces = [(0, 0, 0), (28, 28, 30), (44, 44, 46), (0x36, 0x36, 0x38)]
         func blend(_ fg: (Int, Int, Int), _ bg: (Int, Int, Int), alpha: Double) -> (Int, Int, Int) {
             (
                 Int((Double(fg.0) * alpha + Double(bg.0) * (1.0 - alpha)).rounded()),
@@ -1026,7 +1027,7 @@ final class M2FinalRegressionTests: XCTestCase {
             ("terracotta", (0x8C, 0x3B, 0x08), (0x6B, 0x28, 0x00), (0xF0, 0x9A, 0x4F), (0xFF, 0xB8, 0x78)),
             ("jade", (0x0D, 0x5E, 0x43), (0x06, 0x4A, 0x33), (0x53, 0xCF, 0xA0), (0x70, 0xF0, 0xBE)),
             ("caution", (0x75, 0x43, 0x00), (0x59, 0x31, 0x00), (0xF0, 0xBC, 0x54), (0xFF, 0xD2, 0x75)),
-            ("danger", (0x9C, 0x1E, 0x19), (0x7A, 0x10, 0x0C), (0xFF, 0x85, 0x7D), (0xFF, 0xA6, 0xA1)),
+            ("danger", (0x9C, 0x1E, 0x19), (0x7A, 0x10, 0x0C), (0xFF, 0x85, 0x7D), (0xFF, 0xB8, 0xB3)),
             ("mutedText", (0x54, 0x48, 0x40), (0x3A, 0x30, 0x2A), (0xB5, 0xAA, 0xA0), (0xD8, 0xCF, 0xC7)),
         ]
         for (name, light, lightHigh, dark, darkHigh) in tokens {
@@ -1038,6 +1039,8 @@ final class M2FinalRegressionTests: XCTestCase {
             for bg in darkSurfaces {
                 XCTAssertGreaterThanOrEqual(contrast(dark, bg), 4.5, "\(name) dark failed AA on \(bg)")
                 XCTAssertGreaterThanOrEqual(contrast(dark, blend(dark, bg, alpha: 0.14)), 4.5, "\(name) dark pill failed AA on \(bg)")
+            }
+            for bg in darkHighSurfaces {
                 XCTAssertGreaterThanOrEqual(contrast(darkHigh, bg), 7.0, "\(name) darkHigh failed AAA on \(bg)")
             }
         }
@@ -1142,7 +1145,7 @@ final class M2FinalRegressionTests: XCTestCase {
         XCTAssertTrue(
             SafetyGuards.canRetryErrorBanner(
                 target: .shareCopy(videoID: latestShareCopyID),
-                hasFailedQueueItems: true,
+                failedQueueIDs: olderFailedLibraryIDs,
                 retryableShareCopyAssetID: latestShareCopyID
             )
         )
@@ -1156,17 +1159,17 @@ final class M2FinalRegressionTests: XCTestCase {
         )
 
         // 2. Conversely, when a Save & Free Space batch queue failure is the active banner target,
-        //    Retry MUST route strictly to `.retryBatchQueue` and NEVER re-run a Share Copy context.
+        //    Retry MUST route strictly to `.retryBatchQueue` for those exact IDs and NEVER re-run a Share Copy context.
         XCTAssertTrue(
             SafetyGuards.canRetryErrorBanner(
-                target: .batchQueue,
-                hasFailedQueueItems: true,
+                target: .batchQueue(itemIDs: olderFailedLibraryIDs),
+                failedQueueIDs: olderFailedLibraryIDs,
                 retryableShareCopyAssetID: latestShareCopyID
             )
         )
         XCTAssertEqual(
             SafetyGuards.resolveErrorBannerRetry(
-                target: .batchQueue,
+                target: .batchQueue(itemIDs: olderFailedLibraryIDs),
                 failedQueueIDs: olderFailedLibraryIDs,
                 retryableShareCopyAssetID: latestShareCopyID
             ),
@@ -1177,7 +1180,7 @@ final class M2FinalRegressionTests: XCTestCase {
         XCTAssertFalse(
             SafetyGuards.canRetryErrorBanner(
                 target: .none,
-                hasFailedQueueItems: true,
+                failedQueueIDs: olderFailedLibraryIDs,
                 retryableShareCopyAssetID: latestShareCopyID
             )
         )
@@ -1194,7 +1197,7 @@ final class M2FinalRegressionTests: XCTestCase {
         XCTAssertFalse(
             SafetyGuards.canRetryErrorBanner(
                 target: .shareCopy(videoID: "other-id"),
-                hasFailedQueueItems: true,
+                failedQueueIDs: olderFailedLibraryIDs,
                 retryableShareCopyAssetID: latestShareCopyID
             )
         )
@@ -1413,5 +1416,330 @@ final class M2FinalRegressionTests: XCTestCase {
         XCTAssertEqual(presets.activePreset, .email25MB)
         presets.setIntent(.saveAndFreeSpace)
         XCTAssertEqual(presets.activePreset, .maxSave720p)
+    }
+
+    // MARK: - FU-011 + FU-013 Final Remediation Regressions (P2-A, P2-B, P3-D, P3-E, Ember Crimson #FFB8B3)
+
+    func testFU011P2AScopedBatchQueueRetryAndDismissNeverRestartOrPurgeOlderFailedItems() throws {
+        let now = Date(timeIntervalSince1970: 1_767_100_000)
+        var queue = BatchQueueStateMachine()
+
+        func makeJob(_ id: String) -> CompressionJobSpec {
+            CompressionJobSpec(
+                preset: .balanced1080p,
+                codec: .hevc,
+                source: SourceMediaDescriptor(
+                    assetID: id,
+                    kind: .video,
+                    originalBytes: 50_000_000,
+                    durationSeconds: 30,
+                    videoTrackCount: 1,
+                    audioTrackCount: 1,
+                    creationDate: now,
+                    location: nil,
+                    caption: nil,
+                    sourceRevisionFingerprint: "v1|\(id)"
+                ),
+                expectation: EncodeExpectation(preserveGPS: true)
+            )
+        }
+
+        // 1. Video A fails earlier and stays in `.saveFailed` when the user moves on to Video B without tapping Dismiss.
+        XCTAssertEqual(queue.enqueue(job: makeJob("video-A"), now: now), .enqueued)
+        try queue.markSaveFailed(for: "video-A", reason: "Older failure A", now: now)
+
+        // 2. Video B subsequently fails; `failJob` / `saveAndVerify` scopes the banner strictly to `["video-B"]`.
+        XCTAssertEqual(queue.enqueue(job: makeJob("video-B"), now: now), .enqueued)
+        try queue.markSaveFailed(for: "video-B", reason: "Newer failure B", now: now)
+        let bannerTargetB: ErrorBannerRetryTarget = .batchQueue(itemIDs: ["video-B"])
+
+        let allFailedIDs = queue.orderedItems.compactMap { record -> String? in
+            if case .saveFailed = record.state { return record.id }
+            return nil
+        }
+        XCTAssertEqual(allFailedIDs, ["video-A", "video-B"])
+
+        // 3. `canRetryErrorBanner` and `resolveErrorBannerRetry` MUST scope strictly to `["video-B"]` — NEVER restarting `video-A`!
+        XCTAssertTrue(
+            SafetyGuards.canRetryErrorBanner(
+                target: bannerTargetB,
+                failedQueueIDs: allFailedIDs,
+                retryableShareCopyAssetID: nil
+            )
+        )
+        let retryResolution = SafetyGuards.resolveErrorBannerRetry(
+            target: bannerTargetB,
+            failedQueueIDs: allFailedIDs,
+            retryableShareCopyAssetID: nil
+        )
+        XCTAssertEqual(retryResolution, .retryBatchQueue(itemIDs: ["video-B"]))
+
+        if case let .retryBatchQueue(idsToRetry) = retryResolution {
+            for id in idsToRetry {
+                try queue.transition(id, to: .queued, now: now)
+            }
+        }
+        XCTAssertEqual(queue.items["video-B"]?.state, .queued, "Newly failed video B must re-queue on Retry")
+        XCTAssertEqual(
+            queue.items["video-A"]?.state,
+            .saveFailed(reason: "Older failure A"),
+            "Older failed video A must NEVER restart when retrying video B"
+        )
+
+        // 4. If video B fails again and the user taps `Dismiss`, ONLY `video-B` is removed from `queue` (`video-A` remains untouched).
+        try queue.markSaveFailed(for: "video-B", reason: "Newer failure B2", now: now)
+        let dismissRemovalIDs = SafetyGuards.resolveErrorBannerDismissQueueRemovalIDs(
+            target: bannerTargetB,
+            failedQueueIDs: ["video-A", "video-B"]
+        )
+        XCTAssertEqual(dismissRemovalIDs, ["video-B"])
+        for id in dismissRemovalIDs {
+            try queue.removeItem(for: id)
+        }
+        XCTAssertNil(queue.items["video-B"])
+        XCTAssertEqual(queue.items["video-A"]?.state, .saveFailed(reason: "Older failure A"))
+
+        // 5. Once `video-B` is gone, a stale `.batchQueue(itemIDs: ["video-B"])` target cannot retry or dismiss `video-A`.
+        XCTAssertFalse(
+            SafetyGuards.canRetryErrorBanner(
+                target: bannerTargetB,
+                failedQueueIDs: ["video-A"],
+                retryableShareCopyAssetID: nil
+            )
+        )
+        XCTAssertEqual(
+            SafetyGuards.resolveErrorBannerRetry(
+                target: bannerTargetB,
+                failedQueueIDs: ["video-A"],
+                retryableShareCopyAssetID: nil
+            ),
+            .none
+        )
+        XCTAssertEqual(
+            SafetyGuards.resolveErrorBannerDismissQueueRemovalIDs(
+                target: bannerTargetB,
+                failedQueueIDs: ["video-A"]
+            ),
+            []
+        )
+        XCTAssertEqual(
+            SafetyGuards.resolveErrorBannerDismissQueueRemovalIDs(
+                target: .shareCopy(videoID: "video-A"),
+                failedQueueIDs: ["video-A"]
+            ),
+            []
+        )
+    }
+
+    func testFU011P2BAndFU013OpaqueThumbnailOverlayBadgeContrastAndEmberCrimsonDarkHigh() {
+        func relLuminance(_ r: Int, _ g: Int, _ b: Int) -> Double {
+            func chan(_ c: Int) -> Double {
+                let s = Double(c) / 255.0
+                return s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * chan(r) + 0.7152 * chan(g) + 0.0722 * chan(b)
+        }
+        func contrast(_ a: (Int, Int, Int), _ b: (Int, Int, Int)) -> Double {
+            let l1 = relLuminance(a.0, a.1, a.2)
+            let l2 = relLuminance(b.0, b.1, b.2)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+
+        // FU-013: Ember Crimson `darkHigh` `#FFB8B3` achieves 7.33:1 AAA contrast on `#363638`.
+        let emberCrimsonDarkHigh = (0xFF, 0xB8, 0xB3)
+        let darkHighElevatedSurface = (0x36, 0x36, 0x38)
+        let emberRatio = contrast(emberCrimsonDarkHigh, darkHighElevatedSurface)
+        XCTAssertGreaterThanOrEqual(emberRatio, 7.0)
+        XCTAssertEqual(emberRatio, 7.33, accuracy: 0.02)
+
+        // FU-011 P2-B: Thumbnail overlay badges (`Screenshot` in terracotta, `Queued` in caution, plus jade & danger)
+        // over worst-case dark/bright screenshot thumbnails.
+        let thumbnailSamples = [
+            (0x00, 0x00, 0x00), // pitch-black screenshot
+            (0x12, 0x12, 0x14), // dark terminal/UI screenshot
+            (0x80, 0x80, 0x80), // mid-gray photo
+            (0xFF, 0xFF, 0xFF), // pure-white screenshot
+        ]
+
+        // Without opaque surface backing (`surfaceBackingAlpha: 0.0`), Light Mode terracotta over a dark `#000000` screenshot drops below 4.5:1.
+        let unbackedBg = SafetyGuards.compositedOverlayBadgeBackgroundRGB(
+            tintRGB: (0x8C, 0x3B, 0x08),
+            surfaceRGB: (0xFF, 0xFF, 0xFF),
+            thumbnailRGB: (0x00, 0x00, 0x00),
+            surfaceBackingAlpha: 0.0,
+            pillWashAlpha: 0.14,
+            isIncreasedContrast: false
+        )
+        XCTAssertLessThan(contrast((0x8C, 0x3B, 0x08), unbackedBg), 4.5)
+
+        let badgeTokens: [(String, (Int, Int, Int), (Int, Int, Int), (Int, Int, Int), (Int, Int, Int))] = [
+            ("Screenshot(terracotta)", (0x8C, 0x3B, 0x08), (0x6B, 0x28, 0x00), (0xF0, 0x9A, 0x4F), (0xFF, 0xB8, 0x78)),
+            ("Queued(caution)", (0x75, 0x43, 0x00), (0x59, 0x31, 0x00), (0xF0, 0xBC, 0x54), (0xFF, 0xD2, 0x75)),
+            ("Keeper(jade)", (0x0D, 0x5E, 0x43), (0x06, 0x4A, 0x33), (0x53, 0xCF, 0xA0), (0x70, 0xF0, 0xBE)),
+            ("Danger(crimson)", (0x9C, 0x1E, 0x19), (0x7A, 0x10, 0x0C), (0xFF, 0x85, 0x7D), (0xFF, 0xB8, 0xB3)),
+        ]
+
+        for (label, light, lightHigh, dark, darkHigh) in badgeTokens {
+            for thumb in thumbnailSamples {
+                // Standard Light on `ShrinkrollPalette.surface` (#FFFFFF)
+                let lightBg = SafetyGuards.compositedOverlayBadgeBackgroundRGB(
+                    tintRGB: light,
+                    surfaceRGB: (0xFF, 0xFF, 0xFF),
+                    thumbnailRGB: thumb,
+                    surfaceBackingAlpha: 1.0,
+                    pillWashAlpha: 0.14,
+                    isIncreasedContrast: false
+                )
+                XCTAssertGreaterThanOrEqual(contrast(light, lightBg), 4.5, "\(label) failed AA over thumb \(thumb) in Light")
+
+                // Increase Contrast Light on `ShrinkrollPalette.surface` (#FFFFFF)
+                let lightHighBg = SafetyGuards.compositedOverlayBadgeBackgroundRGB(
+                    tintRGB: lightHigh,
+                    surfaceRGB: (0xFF, 0xFF, 0xFF),
+                    thumbnailRGB: thumb,
+                    surfaceBackingAlpha: 1.0,
+                    pillWashAlpha: 0.14,
+                    isIncreasedContrast: true
+                )
+                XCTAssertGreaterThanOrEqual(contrast(lightHigh, lightHighBg), 7.0, "\(label) failed AAA over thumb \(thumb) in LightHigh")
+
+                // Standard Dark on `ShrinkrollPalette.surface` (#1C1C1E and #2C2C2E)
+                for darkSurface in [(0x1C, 0x1C, 0x1E), (0x2C, 0x2C, 0x2E)] {
+                    let darkBg = SafetyGuards.compositedOverlayBadgeBackgroundRGB(
+                        tintRGB: dark,
+                        surfaceRGB: darkSurface,
+                        thumbnailRGB: thumb,
+                        surfaceBackingAlpha: 1.0,
+                        pillWashAlpha: 0.14,
+                        isIncreasedContrast: false
+                    )
+                    XCTAssertGreaterThanOrEqual(contrast(dark, darkBg), 4.5, "\(label) failed AA over thumb \(thumb) in Dark \(darkSurface)")
+                }
+
+                // Increase Contrast Dark on `ShrinkrollPalette.surface` (#1C1C1E, #2C2C2E, #363638)
+                for darkHighSurface in [(0x1C, 0x1C, 0x1E), (0x2C, 0x2C, 0x2E), (0x36, 0x36, 0x38)] {
+                    let darkHighBg = SafetyGuards.compositedOverlayBadgeBackgroundRGB(
+                        tintRGB: darkHigh,
+                        surfaceRGB: darkHighSurface,
+                        thumbnailRGB: thumb,
+                        surfaceBackingAlpha: 1.0,
+                        pillWashAlpha: 0.14,
+                        isIncreasedContrast: true
+                    )
+                    XCTAssertGreaterThanOrEqual(contrast(darkHigh, darkHighBg), 7.0, "\(label) failed AAA over thumb \(thumb) in DarkHigh \(darkHighSurface)")
+                }
+            }
+        }
+    }
+
+    func testFU011P3DEngineFailureEmitsSafeErrorCodesAndScrubsSpaced3gpPaths() async throws {
+        // 1. Live VideoCompressionEngine failure on a spaced `.3gp` path MUST emit a safe `diagnosticCode`
+        //    (`SafetyGuards.diagnosticSummary(for:)`) free of raw engine message text, spaces, or `.3gp` filenames.
+        let spaced3gpURL = tempDir.appendingPathComponent("Private Clinic Visit 2026.3gp")
+        let engine = VideoCompressionEngine()
+        var capturedDiagnosticCode: String?
+        for await event in await engine.compressVideo(
+            sourceURL: spaced3gpURL,
+            preset: .chat10MB,
+            codec: .hevc,
+            sourceBytes: 25_000_000,
+            trimRange: nil,
+            preserveGPS: false
+        ) {
+            if case let .failed(_, diagnosticCode) = event {
+                capturedDiagnosticCode = diagnosticCode
+            }
+        }
+        let diag = try XCTUnwrap(capturedDiagnosticCode, "Expected VideoCompressionEngine to emit .failed event for missing .3gp file")
+        for forbidden in ["Private", "Clinic", "Visit", "2026", ".3gp", "/"] {
+            XCTAssertFalse(
+                diag.lowercased().contains(forbidden.lowercased()),
+                "Engine failure diagnosticCode leaked '\(forbidden)': \(diag)"
+            )
+        }
+        XCTAssertTrue(
+            diag.hasPrefix("NSError(domain:") || diag.hasPrefix("ShrinkrollServiceError.") || diag.hasPrefix("VideoCompressionEngine."),
+            "Unexpected diagnosticCode format: \(diag)"
+        )
+
+        // 2. Sanitizer defense-in-depth also scrubs unquoted paths with spaces and `.3gp` / uncommon extensions.
+        let rawSpaced3gp = "AVAssetReader failed opening /private/var/mobile/Private Clinic Visit 2026.3gp and file:///Users/alice/Movies/Home Clip.3gp plus bare secret_note.3gp"
+        let scrubbed = SafetyGuards.sanitizeDiagnosticText(rawSpaced3gp)
+        for forbidden in ["Private", "Clinic", "Visit", "Home Clip", "secret_note", ".3gp"] {
+            XCTAssertFalse(
+                scrubbed.lowercased().contains(forbidden.lowercased()),
+                "Sanitizer leaked '\(forbidden)' in: \(scrubbed)"
+            )
+        }
+        XCTAssertTrue(scrubbed.contains("<local-path>"))
+        XCTAssertTrue(scrubbed.contains("<local-file>"))
+        XCTAssertTrue(scrubbed.contains("<redacted-file>"))
+    }
+
+    func testFU011P3ELaunchingLibraryJobResetsShareCopyIncludeLocationWhileShareCopyLaunchPreservesIt() throws {
+        let tempShare1 = tempDir.appendingPathComponent("shrinkroll-share-p3e-1.mp4")
+        let tempShare2 = tempDir.appendingPathComponent("shrinkroll-share-p3e-2.mp4")
+        try Data("share-1".utf8).write(to: tempShare1, options: .atomic)
+        try Data("share-2".utf8).write(to: tempShare2, options: .atomic)
+
+        var session = ShareCopySessionState()
+        session.toggleIncludeLocation()
+        XCTAssertTrue(session.includeLocation)
+
+        // Staging a ready copy (used by `share_copy_ready` and scrolled `share_sheet` demo flows) sets `readyItem` without `activeRequest`.
+        let stagedItem = ReadyShareCopyItem(
+            assetID: "vid-1",
+            title: "Staged Clip",
+            fileURL: tempShare1,
+            outputBytes: 6_200_000,
+            targetCapBytes: 10_000_000,
+            preset: .chat10MB,
+            codec: .hevc,
+            includeLocation: true,
+            wasTrimmed: false
+        )
+        session.stageReadyCopy(stagedItem)
+        XCTAssertEqual(session.readyItem, stagedItem)
+        XCTAssertNil(session.activeRequest)
+
+        // 1. Launching another `.shareCopy` attempt (`resetIncludeLocation: intent != .shareCopy` -> `false`)
+        //    purges the old temp file while preserving `includeLocation == true` for the launching Share Copy job!
+        session.discardReadyCopy(resetIncludeLocation: VideoCompressionIntent.shareCopy != .shareCopy)
+        XCTAssertNil(session.readyItem)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempShare1.path))
+        XCTAssertTrue(session.includeLocation, "Launching a Share Copy job must preserve the user's active includeLocation choice")
+
+        // 2. User retains a ready Share Copy with `includeLocation == true`, then switches to and launches a `.saveAndFreeSpace` library job
+        //    (`resetIncludeLocation: intent != .shareCopy` -> `true`). Temp file MUST be purged AND `includeLocation` MUST reset to `false`!
+        let retainedItem = ReadyShareCopyItem(
+            assetID: "vid-2",
+            title: "Retained Clip",
+            fileURL: tempShare2,
+            outputBytes: 7_100_000,
+            targetCapBytes: 10_000_000,
+            preset: .chat10MB,
+            codec: .hevc,
+            includeLocation: true,
+            wasTrimmed: false
+        )
+        _ = session.presentReadyCopy(retainedItem)
+        session.clearActiveRequest()
+        XCTAssertTrue(session.includeLocation)
+
+        session.discardReadyCopy(forLaunchingIntent: .saveAndFreeSpace)
+        XCTAssertNil(session.readyItem)
+        XCTAssertNil(session.activeRequest)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempShare2.path))
+        XCTAssertFalse(
+            session.includeLocation,
+            "Launching a Save & Free Space library job must reset Share Copy includeLocation back to Location removed"
+        )
+
+        // 3. Even if no `readyItem` existed when the user toggled `Include Location` ON and then launched a library job,
+        //    `discardReadyCopy(resetIncludeLocation: intent != .shareCopy)` resets `includeLocation` back to `false`.
+        session.toggleIncludeLocation()
+        XCTAssertTrue(session.includeLocation)
+        session.discardReadyCopy(resetIncludeLocation: VideoCompressionIntent.saveAndFreeSpace != .shareCopy)
+        XCTAssertFalse(session.includeLocation)
     }
 }

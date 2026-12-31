@@ -17,7 +17,7 @@ colors:
   ember-crimson-light: "#9C1E19"
   ember-crimson-hc-light: "#7A100C"
   ember-crimson-dark: "#FF857D"
-  ember-crimson-hc-dark: "#FFA6A1"
+  ember-crimson-hc-dark: "#FFB8B3"
   muted-umber-light: "#544840"
   muted-umber-hc-light: "#3A302A"
   muted-ash-dark: "#B5AAA0"
@@ -160,7 +160,7 @@ Shrinkroll pairs pure iOS semantic system backgrounds with four kiln-fired 4-way
 
 ### Tertiary
 - **Kiln Gold (`ShrinkrollPalette.cautionAccent` & `cautionButton`)** (`#754300` Light, `#593100` Increase Contrast Light, `#F0BC54` Dark, `#FFD275` Increase Contrast Dark; filled caution button `#754300` normal / `#593100` Increase Contrast with `#FFFFFF` label ink): Non-blocking warnings, `Pending` storage savings waiting on `Recently Deleted`, `"Location included"` external-share notices, thermal/Low Power pacing banners, `.cannotFit` trim guidance, and `Skipped in v1` format badges.
-- **Ember Crimson (`ShrinkrollPalette.dangerAccent` & `dangerButton`)** (`#9C1E19` Light, `#7A100C` Increase Contrast Light, `#FF857D` Dark, `#FFA6A1` Increase Contrast Dark; filled danger button `#9C1E19` normal / `#7A100C` Increase Contrast with `#FFFFFF` label ink): Destructive original-removal confirmation buttons, `Delete Defective Copy`, `Action Needed` error banners, and failed verification findings.
+- **Ember Crimson (`ShrinkrollPalette.dangerAccent` & `dangerButton`)** (`#9C1E19` Light, `#7A100C` Increase Contrast Light, `#FF857D` Dark, `#FFB8B3` Increase Contrast Dark; filled danger button `#9C1E19` normal / `#7A100C` Increase Contrast with `#FFFFFF` label ink): Destructive original-removal confirmation buttons, `Delete Defective Copy`, `Action Needed` error banners, and failed verification findings.
 
 ### Neutral
 - **Native Apple Semantic Surfaces (`systemGroupedBackground` & `ShrinkrollPalette.surface`)** (`#F2F2F7` / `#FFFFFF` Light; `#000000` / `#1C1C1E` Dark): Pure UIKit-backed dynamic grouped backgrounds and elevated sheet cards that adapt automatically to Dark Mode, Split View elevation, and Increase Contrast.

@@ -261,6 +261,7 @@ struct PhotosTabView: View {
             .overlay(alignment: .topTrailing) {
                 if item.isScreenshot {
                     StatusBadgePill(text: "Screenshot", tint: ShrinkrollPalette.terracottaAccent)
+                        .background(ShrinkrollPalette.surface, in: Capsule())
                         .padding(10)
                 }
             }
@@ -409,6 +410,7 @@ struct PhotosTabView: View {
                                 )
                                 if isQueued && !isKeeper {
                                     StatusBadgePill(text: "Queued", tint: ShrinkrollPalette.cautionAccent)
+                                        .background(ShrinkrollPalette.surface, in: Capsule())
                                         .padding(4)
                                 }
                             }

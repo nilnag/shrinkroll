@@ -203,14 +203,14 @@ extension AppViewModel {
         refreshRecoveryItems()
     }
 
-    func failJob(_ id: String, _ message: String, diagnostic: String? = nil, attemptID: UUID? = nil) {
+    func failJob(_ id: String, _ message: String, diagnostic: String, attemptID: UUID? = nil) {
         let attemptToRetire = attemptID ?? queue.items[id]?.activeAttemptID
         let didTransition = (try? queue.markSaveFailed(for: id, reason: message)) != nil
-        let diagLine = diagnostic ?? SafetyGuards.sanitizeDiagnosticText(message)
         guard didTransition else {
-            recordUserError(message, technicalDetails: [diagLine], retryTarget: .none)
+            recordUserError(message, technicalDetails: [diagnostic], retryTarget: .none)
             return
         }
+        let scopedTarget: ErrorBannerRetryTarget = id.isEmpty ? .none : .batchQueue(itemIDs: [id])
         do {
             try SafetyGuards.persistQueueThenRetireJournal(
                 queue: queue,
@@ -227,13 +227,13 @@ extension AppViewModel {
             recordUserError(
                 "Failed to save queue state: \(error.localizedDescription)",
                 technicalDetails: ["queuePersistenceFailed", SafetyGuards.diagnosticSummary(for: error)],
-                retryTarget: .batchQueue
+                retryTarget: scopedTarget
             )
             refreshRecoveryItems()
             return
         }
         refreshRecoveryItems()
-        recordUserError(message, technicalDetails: [diagLine], retryTarget: .batchQueue)
+        recordUserError(message, technicalDetails: [diagnostic], retryTarget: scopedTarget)
     }
 
     func refreshRecoveryItems() {

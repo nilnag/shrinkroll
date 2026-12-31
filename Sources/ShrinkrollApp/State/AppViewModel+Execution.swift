@@ -16,7 +16,7 @@ extension AppViewModel {
         work: @escaping @MainActor (UUID) async -> Void
     ) {
         guard !isEncoding else { return }
-        discardReadyShareCopy(resetIncludeLocation: false)
+        discardReadyShareCopy(resetIncludeLocation: intent != .shareCopy)
         #if DEBUG
         if isDemoMode {
             if intent == .shareCopy {
@@ -759,8 +759,8 @@ extension AppViewModel {
                 failJob(record.id, spaceErr.localizedDescription, diagnostic: SafetyGuards.diagnosticSummary(for: spaceErr), attemptID: attemptID)
                 return
             case .cancelled: try? queue.transition(record.id, to: .interruptedForRestart); persistQueue(); return
-            case let .failed(reason):
-                failJob(record.id, reason, diagnostic: "VideoCompressionEngine.failed(\(SafetyGuards.sanitizeDiagnosticText(reason)))", attemptID: attemptID)
+            case let .failed(reason, diagnosticCode):
+                failJob(record.id, reason, diagnostic: diagnosticCode, attemptID: attemptID)
                 return
             }
         }
@@ -813,6 +813,9 @@ extension AppViewModel {
                 reason = error.localizedDescription
             }
             let didMarkFailed = (try? queue.markSaveFailed(for: originalID, reason: reason)) != nil
+            let scopedTarget: ErrorBannerRetryTarget = (didMarkFailed && !originalID.isEmpty)
+                ? .batchQueue(itemIDs: [originalID])
+                : .none
             do {
                 try SafetyGuards.persistQueueThenRetireJournal(
                     queue: queue,
@@ -827,7 +830,7 @@ extension AppViewModel {
                 recordUserError(
                     "Failed to save queue state: \(error.localizedDescription)",
                     technicalDetails: ["queuePersistenceFailed", SafetyGuards.diagnosticSummary(for: error)],
-                    retryTarget: didMarkFailed ? .batchQueue : .none
+                    retryTarget: scopedTarget
                 )
                 refreshRecoveryItems()
                 return
@@ -837,7 +840,7 @@ extension AppViewModel {
                 recordUserError(
                     reason,
                     technicalDetails: [SafetyGuards.diagnosticSummary(for: error)],
-                    retryTarget: didMarkFailed ? .batchQueue : .none
+                    retryTarget: scopedTarget
                 )
             }
             return
@@ -1179,8 +1182,8 @@ extension AppViewModel {
                     return
                 case .cancelled:
                     return
-                case let .failed(reason):
-                    failShareCopy(context, reason, diagnostics: ["VideoCompressionEngine.failed(\(SafetyGuards.sanitizeDiagnosticText(reason)))"])
+                case let .failed(reason, diagnosticCode):
+                    failShareCopy(context, reason, diagnostics: [diagnosticCode])
                     return
                 }
             }

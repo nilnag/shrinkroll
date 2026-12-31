@@ -225,14 +225,14 @@
           "#BF3B34",
           "#E35D56",
           "#FF857D",
-          "#FFA6A1",
+          "#FFB8B3",
           "#FFE8E6"
         ]
       },
       "ember-crimson-hc-dark": {
         "role": "tertiary",
         "displayName": "Ember Crimson Danger (Increase Contrast Dark)",
-        "canonical": "#FFA6A1",
+        "canonical": "#FFB8B3",
         "tonalRamp": [
           "#360E0C",
           "#631B17",
@@ -240,7 +240,7 @@
           "#C2423B",
           "#E86B64",
           "#FF857D",
-          "#FFA6A1",
+          "#FFB8B3",
           "#FFEDEC"
         ]
       },
@@ -663,6 +663,6 @@
   "designMdFingerprint": {
     "algorithm": "sha256",
     "normalization": "lf-v1",
-    "digest": "2991a1d08b84f7726c092e654f83d968a563a9fc04191660699686a2fc0e808a"
+    "digest": "07a758259d9707b9e1fd529892a26c4bdc23796a15e75981e7f3e96fb7bcb9b7"
   }
 }

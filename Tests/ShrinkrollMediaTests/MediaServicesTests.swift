@@ -629,7 +629,7 @@ final class MediaServicesTests: XCTestCase {
             case let .finished(url, _, _):
                 await engine.claimFinishedExport(url)
                 finishedURL = url
-            case let .failed(reason): errorMsg = reason
+            case let .failed(reason, _): errorMsg = reason
             case let .notSmallerThanOriginal(a, s): errorMsg = "notSmaller(\(a) vs \(s))"
             case let .exceededCap(a, c): errorMsg = "exceededCap(\(a) vs \(c))"
             case .cancelled: errorMsg = "cancelled"
@@ -668,7 +668,7 @@ final class MediaServicesTests: XCTestCase {
             case let .finished(url, _, _):
                 await engine.claimFinishedExport(url)
                 finishedURL = url
-            case let .failed(reason): errorMsg = reason
+            case let .failed(reason, _): errorMsg = reason
             case let .notSmallerThanOriginal(a, s): errorMsg = "notSmaller(\(a) vs \(s))"
             case let .exceededCap(a, c): errorMsg = "exceededCap(\(a) vs \(c))"
             case .cancelled: errorMsg = "cancelled"

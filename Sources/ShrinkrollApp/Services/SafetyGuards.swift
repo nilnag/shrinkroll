@@ -936,10 +936,23 @@ public enum SafetyGuards: Sendable {
         )
     }
 
+    /// Filters `failedQueueIDs` strictly to the non-empty IDs scoped on `.batchQueue(itemIDs:)`, preserving queue order.
+    public static func scopedFailedBatchQueueIDs(
+        targetIDs: [String],
+        failedQueueIDs: [String]
+    ) -> [String] {
+        let allowed = Set(targetIDs.filter { !$0.isEmpty })
+        guard !allowed.isEmpty else { return [] }
+        var seen: Set<String> = []
+        return failedQueueIDs.filter { id in
+            !id.isEmpty && allowed.contains(id) && seen.insert(id).inserted
+        }
+    }
+
     /// Returns `true` only when the active error banner's recorded `ErrorBannerRetryTarget` has a matching retryable payload.
     public static func canRetryErrorBanner(
         target: ErrorBannerRetryTarget,
-        hasFailedQueueItems: Bool,
+        failedQueueIDs: [String],
         retryableShareCopyAssetID: String?
     ) -> Bool {
         switch target {
@@ -947,12 +960,13 @@ public enum SafetyGuards: Sendable {
             return false
         case let .shareCopy(videoID):
             return !videoID.isEmpty && retryableShareCopyAssetID == videoID
-        case .batchQueue:
-            return hasFailedQueueItems
+        case let .batchQueue(targetIDs):
+            return !scopedFailedBatchQueueIDs(targetIDs: targetIDs, failedQueueIDs: failedQueueIDs).isEmpty
         }
     }
 
-    /// Resolves the exact action for tapping `Retry` on the error banner so a `Share Copy` failure never re-queues a `Save & Free Space` job (or vice versa).
+    /// Resolves the exact action for tapping `Retry` on the error banner so a `Share Copy` failure never re-queues a `Save & Free Space` job,
+    /// and retrying a newly failed batch/library video B never restarts an older `.saveFailed` video A.
     public static func resolveErrorBannerRetry(
         target: ErrorBannerRetryTarget,
         failedQueueIDs: [String],
@@ -966,12 +980,51 @@ public enum SafetyGuards: Sendable {
                 return .none
             }
             return .retryShareCopy(videoID: videoID)
-        case .batchQueue:
-            guard !failedQueueIDs.isEmpty else {
+        case let .batchQueue(targetIDs):
+            let scoped = scopedFailedBatchQueueIDs(targetIDs: targetIDs, failedQueueIDs: failedQueueIDs)
+            guard !scoped.isEmpty else {
                 return .none
             }
-            return .retryBatchQueue(itemIDs: failedQueueIDs)
+            return .retryBatchQueue(itemIDs: scoped)
         }
+    }
+
+    /// Resolves the exact `.saveFailed` queue item IDs to remove when tapping `Dismiss` on an error banner.
+    public static func resolveErrorBannerDismissQueueRemovalIDs(
+        target: ErrorBannerRetryTarget,
+        failedQueueIDs: [String]
+    ) -> [String] {
+        switch target {
+        case .none, .shareCopy:
+            return []
+        case let .batchQueue(targetIDs):
+            return scopedFailedBatchQueueIDs(targetIDs: targetIDs, failedQueueIDs: failedQueueIDs)
+        }
+    }
+
+    /// Computes the effective sRGB background `(r, g, b)` behind a thumbnail-overlaid `StatusBadgePill`
+    /// given the underlying thumbnail pixel, `ShrinkrollPalette.surface` backing alpha, and translucent pill tint wash.
+    public static func compositedOverlayBadgeBackgroundRGB(
+        tintRGB: (Int, Int, Int),
+        surfaceRGB: (Int, Int, Int),
+        thumbnailRGB: (Int, Int, Int),
+        surfaceBackingAlpha: Double = 1.0,
+        pillWashAlpha: Double = 0.14,
+        isIncreasedContrast: Bool = false
+    ) -> (Int, Int, Int) {
+        let clampedBacking = min(1.0, max(0.0, surfaceBackingAlpha))
+        let effectiveWash = isIncreasedContrast ? 0.0 : min(1.0, max(0.0, pillWashAlpha))
+        func blendChannel(_ fg: Int, _ bg: Double, _ alpha: Double) -> Double {
+            Double(fg) * alpha + bg * (1.0 - alpha)
+        }
+        let afterBackingR = blendChannel(surfaceRGB.0, Double(thumbnailRGB.0), clampedBacking)
+        let afterBackingG = blendChannel(surfaceRGB.1, Double(thumbnailRGB.1), clampedBacking)
+        let afterBackingB = blendChannel(surfaceRGB.2, Double(thumbnailRGB.2), clampedBacking)
+        return (
+            Int(blendChannel(tintRGB.0, afterBackingR, effectiveWash).rounded()),
+            Int(blendChannel(tintRGB.1, afterBackingG, effectiveWash).rounded()),
+            Int(blendChannel(tintRGB.2, afterBackingB, effectiveWash).rounded())
+        )
     }
 
     /// Swaps a `SimilarPhotoGroup` keeper to `newKeeperID`, atomically unqueuing the newly chosen keeper,
@@ -1102,15 +1155,17 @@ public enum SafetyGuards: Sendable {
         return "NSError(domain: \(safeDomain), code: \(nsError.code))"
     }
 
-    /// Scrubs filesystem paths (including spaces), file URLs, quoted filenames, and bare media filenames from Level 3 diagnostic strings.
+    /// Scrubs filesystem paths (including spaces and uncommon extensions), file URLs, quoted filenames, and bare media filenames from Level 3 diagnostic strings.
     public static func sanitizeDiagnosticText(_ raw: String) -> String {
         var scrubbed = raw
-        let mediaExts = "mov|mp4|m4v|heic|heif|jpe?g|png|dng|raw"
-        let allFileExts = "\(mediaExts)|gif|tiff?|webp|avi|mkv|json|tmp|img"
+        let mediaExts = "mov|mp4|m4v|3gp|3g2|avi|mkv|webm|mts|m2ts|mpg|mpeg|wmv|flv|heic|heif|avif|jxl|jpe?g|png|gif|tiff?|webp|bmp|dng|raw|arw|cr2|cr3|nef|orf|raf|rw2|m4a|aac|wav|mp3|caf"
+        let allFileExts = "\(mediaExts)|json|tmp|img|plist|sqlite|db|log|txt"
+        let segWord = #"(?:(?!\.(?:"# + allFileExts + #")\b)[^\s/\r\n"'“”‘’()<>])+"#
+        let dirWord = #"[^\s/\r\n"'“”‘’()<>]+"#
 
         // 1. Scrub `file://` URLs with spaces up to a known file extension, then any remaining non-whitespace `file://` URLs.
         if let spacedFileURLRegex = try? NSRegularExpression(
-            pattern: #"file:///(?:[^\s/\r\n"'“”‘’()<>]+(?:\s+[^\s/\r\n"'“”‘’()<>]+)*/)*[^\s/\r\n"'“”‘’()<>]+(?:\s+[^\s/\r\n"'“”‘’()<>]+)*\.(?:"# + allFileExts + #")\b"#,
+            pattern: "file:///(?:\(dirWord)(?:\\s+\(dirWord))*/)*\(segWord)(?:\\s+\(segWord))*\\.(?:\(allFileExts))\\b",
             options: [.caseInsensitive]
         ) {
             scrubbed = spacedFileURLRegex.stringByReplacingMatches(
@@ -1127,10 +1182,10 @@ public enum SafetyGuards: Sendable {
             )
         }
 
-        // 2. Scrub Unix file paths containing spaces up to a known file extension (e.g., `/private/var/mobile/Trip to Doctor.mov`),
+        // 2. Scrub Unix file paths containing spaces up to a known file extension (e.g., `/private/var/mobile/Trip to Doctor.3gp`),
         //    then any root-prefixed Unix path without spaces.
         if let spacedPathRegex = try? NSRegularExpression(
-            pattern: #"(?<![A-Za-z0-9_:])/(?:[^\s/\r\n"'“”‘’()<>]+(?:\s+[^\s/\r\n"'“”‘’()<>]+)*/)+[^\s/\r\n"'“”‘’()<>]+(?:\s+[^\s/\r\n"'“”‘’()<>]+)*\.(?:"# + allFileExts + #")\b"#,
+            pattern: "(?<![A-Za-z0-9_:])/(?:\(dirWord)(?:\\s+\(dirWord))*/)+\(segWord)(?:\\s+\(segWord))*\\.(?:\(allFileExts))\\b",
             options: [.caseInsensitive]
         ) {
             scrubbed = spacedPathRegex.stringByReplacingMatches(

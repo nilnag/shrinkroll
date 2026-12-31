@@ -200,14 +200,47 @@ struct VideosTabView: View {
             }
             .background(Color(uiColor: .systemGroupedBackground))
             #if DEBUG
-            .onAppear {
-                if viewModel.demoScrollVideosToBottom {
+            .task(id: viewModel.readyShareCopy?.id) {
+                await performDemoBottomScrollAndPresentIfNeeded(scrollProxy: scrollProxy)
+            }
+            .onChange(of: viewModel.readyShareCopy?.id) { _, newID in
+                guard newID != nil, viewModel.demoScrollVideosToBottom else { return }
+                var tx = Transaction()
+                tx.disablesAnimations = true
+                withTransaction(tx) {
                     scrollProxy.scrollTo("videos-bottom-anchor", anchor: .bottom)
                 }
             }
             #endif
         }
     }
+
+    #if DEBUG
+    @MainActor
+    private func performDemoBottomScrollAndPresentIfNeeded(scrollProxy: ScrollViewProxy) async {
+        guard viewModel.demoScrollVideosToBottom,
+              !viewModel.videos.isEmpty,
+              viewModel.readyShareCopy != nil
+        else {
+            return
+        }
+        func jumpToBottom() {
+            var tx = Transaction()
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                scrollProxy.scrollTo("videos-bottom-anchor", anchor: .bottom)
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(50))
+        jumpToBottom()
+        try? await Task.sleep(for: .milliseconds(80))
+        jumpToBottom()
+        try? await Task.sleep(for: .milliseconds(80))
+        jumpToBottom()
+        try? await Task.sleep(for: .milliseconds(100))
+        viewModel.presentStagedDemoShareSheetIfNeeded()
+    }
+    #endif
 
     private func readyToShareCard(_ item: ReadyShareCopyItem) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -561,16 +594,13 @@ struct VideosTabView: View {
                         .foregroundStyle(ShrinkrollPalette.mutedText)
                         .monospacedDigit()
 
-                    HStack(spacing: 6) {
-                        if video.isHDR {
-                            StatusBadgePill(text: "HDR", tint: ShrinkrollPalette.terracottaAccent)
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 6) {
+                            videoRowBadges(video: video, eligibility: eligibility, isShareCopy: isShareCopy)
                         }
-                        if let skip = eligibility.skipReasons.first {
-                            StatusBadgePill(text: skip.badgeText, tint: ShrinkrollPalette.cautionAccent)
-                        } else if let warning = eligibility.warnings.first,
-                                  !(isShareCopy && (warning == .editedOriginalWillBeReplaced || warning == .rawPlusJpegPair))
-                        {
-                            StatusBadgePill(text: warning.title, tint: ShrinkrollPalette.cautionAccent)
+                    } else {
+                        HStack(spacing: 6) {
+                            videoRowBadges(video: video, eligibility: eligibility, isShareCopy: isShareCopy)
                         }
                     }
                 }
@@ -626,6 +656,24 @@ struct VideosTabView: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityLabel(videoAccessibilityLabel(video: video, sizeText: sizeText, eligibility: eligibility))
+    }
+
+    @ViewBuilder
+    private func videoRowBadges(
+        video: VideoAssetItem,
+        eligibility: MediaEligibilityResult,
+        isShareCopy: Bool
+    ) -> some View {
+        if video.isHDR {
+            StatusBadgePill(text: "HDR", tint: ShrinkrollPalette.terracottaAccent)
+        }
+        if let skip = eligibility.skipReasons.first {
+            StatusBadgePill(text: skip.badgeText, tint: ShrinkrollPalette.cautionAccent)
+        } else if let warning = eligibility.warnings.first,
+                  !(isShareCopy && (warning == .editedOriginalWillBeReplaced || warning == .rawPlusJpegPair))
+        {
+            StatusBadgePill(text: warning.title, tint: ShrinkrollPalette.cautionAccent)
+        }
     }
 
     private func videoAccessibilityLabel(
@@ -715,8 +763,7 @@ private final class ActivitySharePresenterViewController: UIViewController {
         }
         guard isViewLoaded,
               let window = view.window,
-              activeActivityController == nil,
-              presentedViewController == nil
+              activeActivityController == nil
         else {
             return
         }
