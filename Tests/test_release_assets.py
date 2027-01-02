@@ -267,15 +267,19 @@ class ReleaseAssetsTests(unittest.TestCase):
         self.assertTrue(PAGES_WORKFLOW.is_file(), "Missing .github/workflows/pages.yml")
         wf = PAGES_WORKFLOW.read_text(encoding="utf-8")
         for needle in (
+            "permissions: {}",
+            "contents: read",
             "pages: write",
             "id-token: write",
-            "actions/checkout@v4",
-            "actions/configure-pages@v5",
-            "actions/upload-pages-artifact@v3",
-            "path: site",
-            "actions/deploy-pages@v4",
+            "cancel-in-progress: false",
+            "mode: static",
         ):
             self.assertIn(needle, wf, f"pages.yml missing '{needle}'")
+        self.assertRegex(
+            wf,
+            r"uses:\s*nilnag/\.github/\.github/workflows/pages-deploy\.yml@[0-9a-f]{40}\b",
+            "pages.yml must call SHA-pinned reusable nilnag pages-deploy.yml",
+        )
 
     def test_svg_banners_and_licenses(self) -> None:
         violations: list[str] = []
@@ -324,8 +328,12 @@ class ReleaseAssetsTests(unittest.TestCase):
             elif lic_path.read_bytes() != ref_bytes:
                 violations.append(f"LICENSE byte mismatch vs site/LICENSE: {lic_path.relative_to(ROOT).as_posix()}")
 
-        if not PAGES_WORKFLOW.is_file() or "path: site" not in PAGES_WORKFLOW.read_text(encoding="utf-8"):
-            violations.append(".github/workflows/pages.yml missing or does not deploy 'path: site'")
+        if (
+            not PAGES_WORKFLOW.is_file()
+            or "nilnag/.github/.github/workflows/pages-deploy.yml@" not in PAGES_WORKFLOW.read_text(encoding="utf-8")
+            or "mode: static" not in PAGES_WORKFLOW.read_text(encoding="utf-8")
+        ):
+            violations.append(".github/workflows/pages.yml missing or does not call reusable workflow with 'mode: static'")
 
         self.assertEqual(violations, [], "\n".join(violations))
 
